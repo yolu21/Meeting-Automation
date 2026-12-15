@@ -32,6 +32,15 @@ OPENAI_TRANSCRIBE_MODEL = os.getenv("OPENAI_TRANSCRIBE_MODEL", "gpt-transcribe")
 openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
 
+def parse_model_spec(model_spec: str = None, fallback_provider: str = None):
+    """解析 'provider:model_name' 格式，若未指定則退回環境變數預設值"""
+    if model_spec and ":" in model_spec:
+        prov, mod = model_spec.split(":", 1)
+        return prov.strip().lower(), mod.strip()
+    prov = (fallback_provider or DEFAULT_PROVIDER).lower()
+    return prov, (model_spec.strip() if model_spec else None)
+
+
 def transcribe_audio_unified(audio_path: str, prompt: str, provider: str = None) -> str:
     """統一語音轉逐字稿介面：支援 gemini 與 openai"""
     active_provider = (provider or DEFAULT_PROVIDER).lower()
@@ -110,38 +119,62 @@ def generate_structured_unified(
     prompt: str,
     response_schema: Type[T],
     temperature: float = 0.2,
-    provider: str = None
+    provider: str = None,
+    model_spec: str = None,
 ) -> T:
-    """統一結構化 JSON 輸出介面：直接回傳驗證後的 Pydantic 物件"""
-    active_provider = (provider or DEFAULT_PROVIDER).lower()
+    """統一結構化 JSON 輸出介面：支援網頁動態切換供應商與指定模型，並相容推理模型預設 temperature"""
+    active_provider, custom_model = parse_model_spec(model_spec, provider)
 
     if active_provider == "openai":
         if not openai_client:
             raise ValueError("已選擇 OpenAI，但找不到 OPENAI_API_KEY！")
+        target_openai_model = custom_model or OPENAI_CHAT_MODEL
+
+        # 推理模型（如 astra / o1 / o3 / o4 / gpt-5 等）不支援自訂 temperature，統一採用官方預設值 1
+        use_custom_temp = not any(
+            kw in target_openai_model.lower() for kw in ("astra", "o1", "o3", "o4", "reason")
+        )
+
         for attempt in range(1, 4):
             try:
-                print(f"   🤖 [OpenAI / {OPENAI_CHAT_MODEL}] 正在解析結構化規格...")
-                resp = openai_client.beta.chat.completions.parse(
-                    model=OPENAI_CHAT_MODEL,
-                    messages=[
+                print(f"   🤖 [OpenAI / {target_openai_model}] 正在解析結構化規格...")
+                api_kwargs = {
+                    "model": target_openai_model,
+                    "messages": [
                         {"role": "system", "content": "你是一位精通台灣企業軟體系統分析與 BPM 開發的資深架構師，請嚴格依據指定 JSON Schema 輸出繁體中文結果。"},
                         {"role": "user", "content": prompt}
                     ],
-                    response_format=response_schema,
-                    temperature=temperature,
-                )
+                    "response_format": response_schema,
+                }
+                if use_custom_temp:
+                    api_kwargs["temperature"] = temperature
+
+                resp = openai_client.beta.chat.completions.parse(**api_kwargs)
                 return resp.choices[0].message.parsed
-            except (RateLimitError, APIConnectionError, InternalServerError) as e:
-                wait_sec = 5 * attempt
-                print(f"   ⚠️ OpenAI 暫時忙碌 ({e})，等待 {wait_sec} 秒後重試...")
-                time.sleep(wait_sec)
+            except Exception as e:
+                err_msg = str(e)
+                # 防呆：若其他新型號也回傳不支援 temperature，自動拔除參數並立刻重試
+                if "temperature" in err_msg and "400" in err_msg and use_custom_temp:
+                    use_custom_temp = False
+                    continue
+                if isinstance(e, (RateLimitError, APIConnectionError, InternalServerError)):
+                    wait_sec = 5 * attempt
+                    print(f"   ⚠️ OpenAI 暫時忙碌 ({e})，等待 {wait_sec} 秒後重試...")
+                    time.sleep(wait_sec)
+                    continue
+                raise
         raise RuntimeError("OpenAI 結構化生成重試 3 次皆失敗")
 
     else:
         if not gemini_client:
             raise ValueError("找不到 GEMINI_API_KEY！")
+        candidate_models = (
+            [custom_model] + [m for m in GEMINI_MODELS if m != custom_model]
+            if custom_model
+            else GEMINI_MODELS
+        )
         last_error = None
-        for model_name in GEMINI_MODELS:
+        for model_name in candidate_models:
             for attempt in range(1, 4):
                 try:
                     print(f"   🤖 [Gemini / {model_name}] 正在解析結構化規格...")

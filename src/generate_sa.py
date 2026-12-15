@@ -143,7 +143,7 @@ def find_matching_workspace_file(folder: Path, form_name: str) -> Optional[Path]
     return None
 
 
-def detect_discussed_forms(transcript_text: str, notes_text: str, provider: str = None) -> List[str]:
+def detect_discussed_forms(transcript_text: str, notes_text: str, provider: str = None, model_spec: str = None) -> List[str]:
     """第一步：先識別本次會議討論了哪幾張 BPM 表單"""
     prompt = f"""
 請閱讀以下【手打會議筆記】與【會議逐字稿】，列出本次會議中有明確討論需求、欄位、畫面或流程的所有「BPM 電子表單名稱」。
@@ -161,7 +161,8 @@ def detect_discussed_forms(transcript_text: str, notes_text: str, provider: str 
         prompt=prompt,
         response_schema=DetectedFormsList,
         temperature=0.1,
-        provider=provider
+        provider=provider,
+        model_spec=model_spec
     )
     return result.forms
 
@@ -173,7 +174,8 @@ def generate_or_update_form_sa(
     existing_sa_text: Optional[str],
     raw_paper_text: Optional[str],
     date_str: str,
-    provider: str = None
+    provider: str = None,
+    model_spec: str = None
 ) -> FormSASpec:
     """第二步：針對單一表單產生初版 SA（結合紙本 Word）或更新既有最新版 SA"""
     formatted_date = f"{date_str[:4]}/{date_str[4:6]}/{date_str[6:8]}"
@@ -230,7 +232,8 @@ def generate_or_update_form_sa(
         prompt=prompt,
         response_schema=FormSASpec,
         temperature=0.15,
-        provider=provider
+        provider=provider,
+        model_spec=model_spec
     )
 
 
@@ -522,7 +525,7 @@ def get_sa_template_for_project(project_cfg: dict) -> Optional[Path]:
     return DEFAULT_SA_TEMPLATE if DEFAULT_SA_TEMPLATE.exists() else None
 
 
-def run_daily_sa_generation(target_date: str):
+def run_daily_sa_generation(target_date: str, provider: str = None, model_spec: str = None):
     print(f"=== 開始執行 {target_date} BPM 表單 SA 規格書自動生成/更新 ===")
     if not TRANSCRIPT_BASE.exists():
         print("找不到 transcripts 資料夾。")
@@ -556,7 +559,7 @@ def run_daily_sa_generation(target_date: str):
             notes_text = "\n\n".join([f.read_text(encoding="utf-8") for f in sorted(notes_dir.glob("*.txt"))])
 
         print(f"\n==================== 專案：{project_code} ====================")
-        discussed_forms = detect_discussed_forms(transcript_text, notes_text, provider=provider)
+        discussed_forms = detect_discussed_forms(transcript_text, notes_text, provider=provider, model_spec=model_spec)
 
         if not discussed_forms:
             print("   ℹ️ 本次會議未偵測到需要產出或修改的具體表單規格。")
@@ -593,7 +596,8 @@ def run_daily_sa_generation(target_date: str):
                 existing_sa_text=existing_sa_text,
                 raw_paper_text=raw_paper_text,
                 date_str=target_date,
-                provider=provider
+                provider=provider,
+                model_spec=model_spec
             )
 
             safe_form_name = "".join([c for c in sa_spec.form_name if c.isalnum() or c in ('_', '-')]).strip() or form_name

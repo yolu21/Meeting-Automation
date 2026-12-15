@@ -14,6 +14,7 @@ import gspread
 from google.oauth2.service_account import Credentials
 from llm_provider import generate_structured_unified
 
+
 load_dotenv()
 
 CREDENTIALS_FILE = os.getenv("GOOGLE_CREDENTIALS_FILE", "google_credentials.json").strip()
@@ -120,7 +121,7 @@ def collect_project_daily_inputs(project_code: str, date_str: str):
 
 
 # ================= 3. 呼叫 llm_provider 進行結構化融合 =================
-def summarize_long_transcript_in_chunks(project_cfg: dict, transcript_text: str, chunk_char_limit: int = 12000) -> str:
+def summarize_long_transcript_in_chunks(project_cfg: dict, transcript_text: str, chunk_char_limit: int = 12000,model_spec: str = None,) -> str:
     """當逐字稿超過 12,000 字時，先分塊提煉重點"""
     if len(transcript_text) <= chunk_char_limit:
         return transcript_text
@@ -160,7 +161,8 @@ def summarize_long_transcript_in_chunks(project_cfg: dict, transcript_text: str,
             prompt=prompt,
             response_schema=ChunkDigest,
             temperature=0.1,
-            provider=provider
+            provider=provider,
+            model_spec=model_spec
         )
         digests.append(
             f"【階段 {idx}：{digest.period_topic}】\n"
@@ -171,12 +173,12 @@ def summarize_long_transcript_in_chunks(project_cfg: dict, transcript_text: str,
     return "\n\n".join(digests)
 
 
-def analyze_meeting_content(project_cfg: dict, transcript_text: str, notes_text: str) -> MeetingOutput:
+def analyze_meeting_content(project_cfg: dict, transcript_text: str, notes_text: str, model_spec: str = None) -> MeetingOutput:
     custom_instruction = project_cfg.get("custom_prompt", "")
     project_name = project_cfg.get("project_name", "專案會議")
     provider = project_cfg.get("llm_provider")
 
-    processed_transcript = summarize_long_transcript_in_chunks(project_cfg, transcript_text)
+    processed_transcript = summarize_long_transcript_in_chunks(project_cfg, transcript_text, model_spec=model_spec)
 
     prompt = f"""
 你是一位資深的企業軟體系統分析師（SA）與技術專案經理。目前正在處理【{project_name}】的會議紀錄。
@@ -201,7 +203,8 @@ def analyze_meeting_content(project_cfg: dict, transcript_text: str, notes_text:
         prompt=prompt,
         response_schema=MeetingOutput,
         temperature=0.2,
-        provider=provider
+        provider=provider,
+        model_spec=model_spec
     )
 
 

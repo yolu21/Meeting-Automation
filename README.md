@@ -43,3 +43,8 @@ pip install -r requirements.txt
 
 - **啟動行事曆背景自動錄音（選用）：**
   python src/recorder.py
+
+### 補充說明
+- python-dateutil 與 pytz： 這兩個是 recurring-ical-events 解析 Google 日曆重複週期與時區（UTC / Asia/Taipei）時的關鍵相依套件，明確列出來可確保各種 Python 環境下都能順利安裝。
+
+- Windows 專用套件備註： keyboard（全局快捷鍵）與 plyer（Windows 桌面通知）在 Windows 上可直接 pip install 使用；如果未來有人在 Linux 伺服器（純主機不插螢幕、不接麥克風）部署 web_app.py，sounddevice 需要系統層有 libportaudio2 套件，否則安裝時會報錯（Windows 則內建支援，完全不用額外處理）。

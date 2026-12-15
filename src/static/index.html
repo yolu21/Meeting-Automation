@@ -1,0 +1,1058 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Flowmate</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei",
+          sans-serif;
+      }
+    </style>
+  </head>
+  <body class="bg-slate-50 text-slate-800 antialiased">
+    <div class="min-h-screen flex flex-col lg:flex-row">
+      <!-- 左側固定導覽側欄（含未來跨工具互連擴充區） -->
+      <aside
+        class="w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 lg:fixed lg:inset-y-0 lg:left-0 flex flex-col justify-between z-20"
+      >
+        <div class="p-6">
+          <div class="flex items-center gap-2.5 pb-5 border-b border-slate-100">
+            <div
+              class="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white"
+            >
+              <svg
+                class="w-4 h-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                <polyline points="2 17 12 22 22 17" />
+                <polyline points="2 12 12 17 22 12" />
+              </svg>
+            </div>
+            <span class="font-bold text-base tracking-tight text-slate-900"
+              >Flowmate</span
+            >
+          </div>
+
+          <div class="mt-6">
+            <p
+              class="px-3 text-xs font-semibold uppercase tracking-wider text-slate-400"
+            >
+              會議與文件模組
+            </p>
+            <nav class="mt-2.5 space-y-1">
+              <a
+                href="#sec-context"
+                class="block px-3 py-2 rounded-lg text-sm font-medium text-blue-700 bg-blue-50/80"
+                >1. 專案與會議條件</a
+              >
+              <a
+                href="#sec-record"
+                class="block px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+                >2. 本機瀏覽器錄音</a
+              >
+              <a
+                href="#sec-collab"
+                class="block px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+                >3. 共編筆記與素材看板</a
+              >
+              <a
+                href="#sec-upload"
+                class="block px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+                >4. 外部檔案補傳</a
+              >
+              <a
+                href="#sec-outputs"
+                class="block px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+                >5. 產出文件下載</a
+              >
+              <a
+                href="#sec-logs"
+                class="block px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+                >6. 任務進度與日誌</a
+              >
+            </nav>
+          </div>
+
+          <div class="mt-8 pt-6 border-t border-slate-100">
+            <p
+              class="px-3 text-xs font-semibold uppercase tracking-wider text-slate-400"
+            >
+              關聯小工具（服務互連）
+            </p>
+            <nav class="mt-2.5 space-y-1" id="external-tools-nav">
+              <a
+                id="link-issue-log"
+                href="http://localhost:8501"
+                target="_blank"
+                class="flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+              >
+                <span>LINE 對話轉 Issue Log</span>
+                <svg
+                  class="w-3.5 h-3.5 text-slate-400"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                >
+                  <path
+                    d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"
+                  />
+                  <polyline points="15 3 21 3 21 9" />
+                  <line x1="10" y1="14" x2="21" y2="3" />
+                </svg>
+              </a>
+            </nav>
+          </div>
+        </div>
+
+        <div
+          class="p-5 border-t border-slate-100 text-xs text-slate-400 leading-relaxed"
+        >
+          獨立部署的小工具可運行於不同埠號，於側欄互連開啟即可協作。
+        </div>
+      </aside>
+
+      <!-- 右側主內容區（寬鬆垂直留白滾動） -->
+      <main class="flex-1 lg:pl-64">
+        <div class="max-w-5xl mx-auto px-6 sm:px-10 py-10 space-y-10">
+          <!-- 頁面頂部標題 -->
+          <header class="pb-2">
+            <h1 class="text-2xl font-bold text-slate-900 tracking-tight">
+              Flowmate - 工作小夥伴
+            </h1>
+            <p class="mt-2 text-sm text-slate-500">
+              整合本機瀏覽器錄音（手動優先並自動暫停背景排程）、多人線上共編筆記、規格書增量生成與待辦同步。
+            </p>
+          </header>
+
+          <!-- 區塊 1：專案與會議條件 -->
+          <section
+            id="sec-context"
+            class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
+          >
+            <div
+              class="flex items-center gap-2.5 pb-4 mb-6 border-b border-slate-100"
+            >
+              <svg
+                class="w-5 h-5 text-blue-600"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <circle cx="12" cy="12" r="3" />
+                <path
+                  d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
+                />
+              </svg>
+              <h2 class="text-lg font-semibold text-slate-900">
+                一、專案與會議條件設定
+              </h2>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
+              <div class="md:col-span-4">
+                <label class="block text-sm font-medium text-slate-700 mb-2"
+                  >AI 供應商與模型</label
+                >
+                <select
+                  id="global_model"
+                  class="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                >
+                  <optgroup label="Google Gemini 系列">
+                    <option value="gemini:gemini-3.5-flash-lite">
+                      Gemini 3.5 Flash-Lite（快速・極省額度）
+                    </option>
+                    <option value="gemini:gemini-3.8-flash" selected>
+                      Gemini 3.8 Flash（均衡主力・推薦）
+                    </option>
+                    <option value="gemini:gemini-4-hydrogen">
+                      Gemini 4 Hydrogen（新一代高速主力）
+                    </option>
+                    <option value="gemini:gemini-4-carbon">
+                      Gemini 4 Carbon（高階推理・複雜 SA）
+                    </option>
+                  </optgroup>
+                  <optgroup label="OpenAI GPT 系列">
+                    <option value="openai:gpt-6-luna">
+                      OpenAI GPT-6 Luna（極速低成本）
+                    </option>
+                    <option value="openai:gpt-6.1-terra">
+                      OpenAI GPT-6.1 Terra（日常均衡）
+                    </option>
+                    <option value="openai:gpt-6.2-sol">
+                      OpenAI GPT-6.2 Sol（主力・文件與 SA）
+                    </option>
+                    <option value="openai:gpt-6.3-astra">
+                      OpenAI GPT-6.3 Astra（旗艦深度推理）
+                    </option>
+                  </optgroup>
+                </select>
+              </div>
+              <div class="md:col-span-4">
+                <label class="block text-sm font-medium text-slate-700 mb-2"
+                  >歸屬專案</label
+                >
+                <select
+                  id="global_project"
+                  onchange="refreshSessionMaterials()"
+                  class="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="AUTO" selected>
+                    自動對齊（關鍵字 / 行事曆）
+                  </option>
+                </select>
+              </div>
+              <div class="md:col-span-2">
+                <label class="block text-sm font-medium text-slate-700 mb-2"
+                  >會議日期</label
+                >
+                <input
+                  type="text"
+                  id="global_date"
+                  onchange="refreshSessionMaterials()"
+                  class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+              <div class="md:col-span-2">
+                <label class="block text-sm font-medium text-slate-700 mb-2"
+                  >操作人（選填）</label
+                >
+                <input
+                  type="text"
+                  id="user_author"
+                  placeholder="例如：王小明"
+                  class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            </div>
+          </section>
+
+          <!-- 區塊 2：本機瀏覽器即時錄音 -->
+          <!-- 區塊 2：本機瀏覽器即時錄音 -->
+          <section
+            id="sec-record"
+            class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
+          >
+            <div
+              class="flex items-center justify-between pb-4 mb-6 border-b border-slate-100"
+            >
+              <div class="flex items-center gap-2.5">
+                <svg
+                  class="w-5 h-5 text-blue-600"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path
+                    d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"
+                  />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" x2="12" y1="19" y2="22" />
+                </svg>
+                <h2 class="text-lg font-semibold text-slate-900">
+                  二、本機瀏覽器即時錄音
+                </h2>
+              </div>
+              <span
+                id="rec_badge"
+                class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200"
+                >待命中（背景排程正常監控）</span
+              >
+            </div>
+
+            <div class="flex flex-wrap items-center gap-5">
+              <div
+                id="rec_timer"
+                class="font-mono text-2xl font-semibold text-slate-800 bg-slate-100 px-4 py-2 rounded-lg border border-slate-200"
+              >
+                00:00:00
+              </div>
+
+              <!-- 即時音量指示條 -->
+              <div
+                id="mic_meter_wrap"
+                style="display: none"
+                class="flex items-center gap-2.5 bg-slate-50 px-3.5 py-2 rounded-lg border border-slate-200"
+              >
+                <span class="text-xs font-medium text-slate-500">收音音量</span>
+                <div
+                  class="w-28 h-2.5 bg-slate-200 rounded-full overflow-hidden"
+                >
+                  <div
+                    id="mic_volume_bar"
+                    class="h-full bg-emerald-500 transition-all duration-75"
+                    style="width: 0%"
+                  ></div>
+                </div>
+                <span
+                  id="mic_silence_warn"
+                  style="display: none"
+                  class="text-xs font-semibold text-rose-600"
+                  >偵測不到聲音，請確認是否靜音</span
+                >
+              </div>
+
+              <button
+                type="button"
+                id="btn_start_rec"
+                onclick="startBrowserRecording()"
+                class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-medium shadow-sm transition cursor-pointer"
+              >
+                <span class="w-2.5 h-2.5 rounded-full bg-white"></span>
+                <span>開始錄音（自動暫停背景排程）</span>
+              </button>
+
+              <button
+                type="button"
+                id="btn_stop_rec"
+                onclick="stopBrowserRecording()"
+                style="display: none"
+                class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium shadow-sm transition cursor-pointer"
+              >
+                <span class="w-2.5 h-2.5 bg-white"></span>
+                <span>停止錄音並融合生成文件</span>
+              </button>
+            </div>
+            <p class="mt-4 text-xs text-slate-500 leading-relaxed">
+              直接使用你目前電腦的麥克風收音，並自動通知主機暫停背景行事曆排程。長會議期間每
+              15
+              分鐘自動背景切分備份一段並預先轉錄，散會按下停止後即統一產出文件。
+            </p>
+          </section>
+
+          <!-- 區塊 3：團隊共編筆記與已收集素材看板 -->
+          <section
+            id="sec-collab"
+            class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
+          >
+            <div
+              class="flex items-center gap-2.5 pb-4 mb-6 border-b border-slate-100"
+            >
+              <svg
+                class="w-5 h-5 text-blue-600"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+              <h2 class="text-lg font-semibold text-slate-900">
+                三、團隊共編會議筆記與已收集素材看板
+              </h2>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+              <!-- 左欄：素材看板與重新融合按鈕 -->
+              <div class="flex flex-col justify-between">
+                <div>
+                  <label class="block text-sm font-medium text-slate-700 mb-2"
+                    >本場會議目前已收齊的素材（即時同步）</label
+                  >
+                  <div
+                    id="materials_panel"
+                    class="rounded-lg bg-slate-50 border border-slate-200 p-4 text-sm text-slate-700 space-y-2 leading-relaxed"
+                  >
+                    載入中...
+                  </div>
+                </div>
+
+                <div class="mt-6 pt-5 border-t border-slate-100">
+                  <label
+                    class="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer mb-4"
+                  >
+                    <input
+                      type="checkbox"
+                      id="rerun_sa_chk"
+                      class="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>融合時一併產出 / 升版規格書 (SA)</span>
+                  </label>
+                  <div>
+                    <button
+                      type="button"
+                      onclick="triggerRerunPipeline()"
+                      class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition cursor-pointer"
+                    >
+                      立即融合所有素材產出文件
+                    </button>
+                  </div>
+                  <p class="mt-2.5 text-xs text-slate-500">
+                    當多位同事分別上傳錄音或儲存筆記後，任一人點擊上方按鈕即可重新產出最新版
+                    Word 與 Google Sheets 待辦。
+                  </p>
+                </div>
+              </div>
+
+              <!-- 右欄：線上共編筆記 -->
+              <div>
+                <label class="block text-sm font-medium text-slate-700 mb-2"
+                  >線上共同會議筆記（支援 #SA 標記，多人可隨時修改儲存）</label
+                >
+                <textarea
+                  id="collab_note_box"
+                  rows="9"
+                  placeholder="開會中可直接在這裡輸入筆記，按下儲存會安全更新整份內容..."
+                  class="w-full rounded-lg border border-slate-300 p-3.5 text-sm text-slate-800 leading-relaxed focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                ></textarea>
+                <div class="mt-3.5 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onclick="saveCollabNote('overwrite')"
+                    class="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-sm font-medium shadow-sm transition cursor-pointer"
+                  >
+                    儲存更新整份共編筆記
+                  </button>
+                  <button
+                    type="button"
+                    onclick="refreshSessionMaterials()"
+                    class="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition cursor-pointer"
+                  >
+                    重新載入最新筆記
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 區塊 4：補傳外部檔案 -->
+          <section
+            id="sec-upload"
+            class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
+          >
+            <div
+              class="flex items-center gap-2.5 pb-4 mb-6 border-b border-slate-100"
+            >
+              <svg
+                class="w-5 h-5 text-blue-600"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" x2="12" y1="3" y2="15" />
+              </svg>
+              <h2 class="text-lg font-semibold text-slate-900">
+                四、補傳外部檔案（錄音檔 / .txt 筆記 / 紙本表單 / 既有 SA）
+              </h2>
+            </div>
+
+            <form id="uploadForm" class="space-y-6">
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div>
+                  <label class="block text-sm font-medium text-slate-700 mb-2"
+                    >補傳筆記檔（可多選 .txt）</label
+                  >
+                  <input
+                    type="file"
+                    name="note_files"
+                    accept=".txt"
+                    multiple
+                    class="block w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200 cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <label class="block text-sm font-medium text-slate-700 mb-2"
+                    >補傳錄音檔（可多選 .wav / .mp3 / .m4a / .webm）</label
+                  >
+                  <input
+                    type="file"
+                    name="audio_files"
+                    accept=".wav,.mp3,.m4a,.ogg,.webm"
+                    multiple
+                    class="block w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200 cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <label class="block text-sm font-medium text-slate-700 mb-2"
+                    >【SA 專用】原始紙本 Word 表單（可多選 .docx）</label
+                  >
+                  <input
+                    type="file"
+                    name="raw_form_files"
+                    accept=".docx"
+                    multiple
+                    class="block w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200 cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <label class="block text-sm font-medium text-slate-700 mb-2"
+                    >【SA 專用】既有最新版 SA（選填 .docx）</label
+                  >
+                  <input
+                    type="file"
+                    name="active_sa_file"
+                    accept=".docx"
+                    class="block w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <div
+                class="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100"
+              >
+                <label
+                  class="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    name="generate_sa"
+                    value="true"
+                    class="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>上傳後一併生成 / 升版規格書 (SA)</span>
+                </label>
+
+                <button
+                  type="submit"
+                  class="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition cursor-pointer"
+                >
+                  上傳檔案並開始融合生成
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <!-- 區塊 5：產出文件下載區 -->
+          <section
+            id="sec-outputs"
+            class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
+          >
+            <div
+              class="flex items-center gap-2.5 pb-4 mb-6 border-b border-slate-100"
+            >
+              <svg
+                class="w-5 h-5 text-blue-600"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" x2="12" y1="15" y2="3" />
+              </svg>
+              <h2 class="text-lg font-semibold text-slate-900">
+                五、產出文件下載區（依專案與日期分類，各專案顯示最近 3 場會議）
+              </h2>
+            </div>
+            <div id="outputs_area" class="space-y-3 text-sm text-slate-600">
+              載入中...
+            </div>
+          </section>
+
+          <!-- 區塊 6：執行任務狀態與系統即時 Log -->
+          <section
+            id="sec-logs"
+            class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
+          >
+            <div
+              class="flex items-center gap-2.5 pb-4 mb-6 border-b border-slate-100"
+            >
+              <svg
+                class="w-5 h-5 text-blue-600"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+              </svg>
+              <h2 class="text-lg font-semibold text-slate-900">
+                六、執行任務狀態與系統即時 Log
+              </h2>
+            </div>
+
+            <div class="overflow-x-auto border border-slate-200 rounded-lg">
+              <table class="min-w-full divide-y divide-slate-200 text-sm">
+                <thead class="bg-slate-50 text-slate-600 font-medium">
+                  <tr>
+                    <th class="px-4 py-2.5 text-left">任務編號</th>
+                    <th class="px-4 py-2.5 text-left">專案</th>
+                    <th class="px-4 py-2.5 text-left">日期</th>
+                    <th class="px-4 py-2.5 text-left">開始</th>
+                    <th class="px-4 py-2.5 text-left">完成</th>
+                    <th class="px-4 py-2.5 text-left">目前狀態</th>
+                  </tr>
+                </thead>
+                <tbody
+                  id="task_tbody"
+                  class="divide-y divide-slate-100 bg-white text-slate-700"
+                >
+                  <tr>
+                    <td colspan="6" class="px-4 py-3 text-slate-400">
+                      尚無任務
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="mt-6">
+              <label class="block text-sm font-medium text-slate-700 mb-2"
+                >今日系統執行日誌（logs/web_app_YYYYMMDD.log）</label
+              >
+              <pre
+                id="system_log_box"
+                class="bg-slate-900 text-slate-200 p-4 rounded-lg font-mono text-xs max-h-60 overflow-y-auto whitespace-pre-wrap leading-relaxed"
+              >
+載入中...</pre
+              >
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <script>
+      // ================= 0. 初始化專案清單與主機資訊 =================
+      async function initPageMeta() {
+        const res = await fetch("/api/init-meta");
+        const meta = await res.json();
+        document.getElementById("global_date").value = meta.today;
+        document.getElementById("link-issue-log").href =
+          `http://${meta.hostname}:8501`;
+
+        const sel = document.getElementById("global_project");
+        meta.projects.forEach((p) => {
+          const opt = document.createElement("option");
+          opt.value = p.code;
+          opt.textContent = `${p.code} — ${p.name}`;
+          sel.appendChild(opt);
+        });
+
+        refreshSessionMaterials();
+        refreshStatus();
+        refreshOutputs();
+      }
+
+      // ================= 1. 瀏覽器端 WebRTC 麥克風錄音（含每 15 分鐘自動分段防呆） =================
+      let mediaRecorder = null;
+      let activeStream = null;
+      let audioChunks = [];
+      let recStartTime = null;
+      let recTimerInterval = null;
+      let chunkInterval = null;
+      let partNumber = 1;
+      let isManualStopping = false;
+
+      const CHUNK_MS = 15 * 60 * 1000;
+
+      let audioCtx = null;
+      let meterRafId = null;
+      let lastSoundAt = 0;
+
+      function startVolumeMeter(stream) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        lastSoundAt = Date.now();
+        document.getElementById("mic_meter_wrap").style.display = "flex";
+
+        function updateMeter() {
+          if (!audioCtx) return;
+          analyser.getByteFrequencyData(dataArray);
+          const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+          const pct = Math.min(100, Math.round((avg / 60) * 100));
+          document.getElementById("mic_volume_bar").style.width = pct + "%";
+
+          if (avg > 3) {
+            lastSoundAt = Date.now();
+            document.getElementById("mic_silence_warn").style.display = "none";
+          } else if (Date.now() - lastSoundAt > 10000) {
+            // 連續 10 秒完全沒收到任何聲音，顯示提醒
+            document.getElementById("mic_silence_warn").style.display =
+              "inline";
+          }
+          meterRafId = requestAnimationFrame(updateMeter);
+        }
+        updateMeter();
+      }
+
+      function stopVolumeMeter() {
+        if (meterRafId) cancelAnimationFrame(meterRafId);
+        if (audioCtx) {
+          audioCtx.close();
+          audioCtx = null;
+        }
+        document.getElementById("mic_meter_wrap").style.display = "none";
+        document.getElementById("mic_silence_warn").style.display = "none";
+      }
+      function formatDuration(sec) {
+        const h = String(Math.floor(sec / 3600)).padStart(2, "0");
+        const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+        const s = String(sec % 60).padStart(2, "0");
+        return `${h}:${m}:${s}`;
+      }
+
+      async function uploadAudioChunk(blob, partIdx, isFinalPart) {
+        const proj = document.getElementById("global_project").value;
+        const dateStr = document.getElementById("global_date").value.trim();
+        const author =
+          document.getElementById("user_author").value || "網頁使用者";
+        const cleanAuthor =
+          author.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "") || "BrowserRec";
+
+        const file = new File(
+          [blob],
+          `${cleanAuthor}_BrowserRec_Part${partIdx}.webm`,
+          { type: "audio/webm" },
+        );
+        const uploadFd = new FormData();
+        uploadFd.append("project_code", proj);
+        uploadFd.append("date_str", dateStr);
+        uploadFd.append(
+          "generate_sa",
+          document.getElementById("rerun_sa_chk").checked ? "true" : "false",
+        );
+        uploadFd.append("trigger_pipeline", isFinalPart ? "true" : "false");
+        uploadFd.append("audio_files", file);
+        uploadFd.append(
+          "model_spec",
+          document.getElementById("global_model").value,
+        );
+        await fetch("/submit", { method: "POST", body: uploadFd });
+        if (isFinalPart) {
+          refreshStatus();
+          refreshSessionMaterials();
+        }
+      }
+
+      function bindRecorderEvents(stream, author) {
+        audioChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data.size > 0) audioChunks.push(e.data);
+        };
+
+        mediaRecorder.onstop = async () => {
+          const currentPart = partNumber++;
+          const blob = new Blob(audioChunks, { type: "audio/webm" });
+
+          if (isManualStopping) {
+            stream.getTracks().forEach((t) => t.stop());
+            const unlockFd = new FormData();
+            unlockFd.append("active", "false");
+            unlockFd.append("user_label", author);
+            await fetch("/api/manual-lock", { method: "POST", body: unlockFd });
+
+            if (blob.size > 0) {
+              await uploadAudioChunk(blob, currentPart, true);
+            }
+            alert("錄音已停止，所有分段已安全上傳並正在轉錄與生成會議紀錄。");
+          } else {
+            bindRecorderEvents(stream, author);
+            mediaRecorder.start(1000);
+            if (blob.size > 0) {
+              uploadAudioChunk(blob, currentPart, false);
+            }
+          }
+        };
+      }
+
+      async function startBrowserRecording() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          alert(
+            "目前瀏覽器不支援網頁直接錄音（非 localhost 的 HTTP 連線可能會被瀏覽器封鎖麥克風）。\n建議改用 localhost、Tailscale HTTPS，或使用第 4 區補傳錄音檔。",
+          );
+          return;
+        }
+        try {
+          activeStream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+          });
+          const proj = document.getElementById("global_project").value;
+          const author =
+            document.getElementById("user_author").value || "網頁使用者";
+
+          const lockFd = new FormData();
+          lockFd.append("active", "true");
+          lockFd.append("project_code", proj);
+          lockFd.append("user_label", author);
+          await fetch("/api/manual-lock", { method: "POST", body: lockFd });
+
+          partNumber = 1;
+          isManualStopping = false;
+          bindRecorderEvents(activeStream, author);
+          mediaRecorder.start(1000);
+          startVolumeMeter(activeStream); // 啟動即時麥克風音量跳動條與靜音偵測
+
+          recStartTime = Date.now();
+          document.getElementById("btn_start_rec").style.display = "none";
+          document.getElementById("btn_stop_rec").style.display = "inline-flex";
+          const badge = document.getElementById("rec_badge");
+          badge.className =
+            "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200";
+          badge.innerText = "本機錄音中（手動優先・每15分自動備份）";
+
+          recTimerInterval = setInterval(() => {
+            const elapsed = Math.floor((Date.now() - recStartTime) / 1000);
+            document.getElementById("rec_timer").innerText =
+              formatDuration(elapsed);
+          }, 1000);
+
+          chunkInterval = setInterval(() => {
+            if (
+              mediaRecorder &&
+              mediaRecorder.state === "recording" &&
+              !isManualStopping
+            ) {
+              mediaRecorder.stop();
+            }
+          }, CHUNK_MS);
+
+          window.onbeforeunload = () =>
+            "目前正在錄音中，離開頁面將會中斷錄音，確定要離開嗎？";
+        } catch (err) {
+          alert("無法開啟麥克風：" + err.message);
+        }
+      }
+
+      function stopBrowserRecording() {
+        if (mediaRecorder && mediaRecorder.state !== "inactive") {
+          isManualStopping = true;
+          clearInterval(recTimerInterval);
+          clearInterval(chunkInterval);
+          stopVolumeMeter(); // 關閉音量指示條
+          window.onbeforeunload = null;
+
+          document.getElementById("btn_start_rec").style.display =
+            "inline-flex";
+          document.getElementById("btn_stop_rec").style.display = "none";
+          const badge = document.getElementById("rec_badge");
+          badge.className =
+            "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200";
+          badge.innerText = "正在上傳最後分段...";
+          document.getElementById("rec_timer").innerText = "00:00:00";
+          mediaRecorder.stop();
+        }
+      }
+      // ================= 2. 線上共編筆記 ＆ 素材看板 ＆ 一鍵重跑 =================
+      async function refreshSessionMaterials() {
+        const proj = document.getElementById("global_project").value;
+        const dateStr = document.getElementById("global_date").value.trim();
+        if (!dateStr) return;
+
+        const res = await fetch(
+          `/api/session-materials?project_code=${encodeURIComponent(proj)}&date_str=${encodeURIComponent(dateStr)}`,
+        );
+        const data = await res.json();
+
+        const panel = document.getElementById("materials_panel");
+        panel.innerHTML = `
+    <div><span class="font-medium text-slate-600">目前歸屬專案：</span><span class="text-blue-700 font-semibold">${data.resolved_project}</span>（${data.date_str}）</div>
+    <div><span class="font-medium text-slate-600">錄音檔 (${data.recordings.length})：</span>${data.recordings.join("、") || '<span class="text-slate-400">尚無</span>'}</div>
+    <div><span class="font-medium text-slate-600">逐字稿 (${data.transcripts.length})：</span>${data.transcripts.join("、") || '<span class="text-slate-400">尚無</span>'}</div>
+    <div><span class="font-medium text-slate-600">筆記檔 (${data.note_files.length})：</span>${data.note_files.join("、") || '<span class="text-slate-400">尚無</span>'}</div>
+    <div><span class="font-medium text-slate-600">SA 原料：</span>紙本表單 ${data.raw_forms.length} 份 ｜ 既有 SA ${data.active_sas.length} 份</div>
+  `;
+
+        const box = document.getElementById("collab_note_box");
+        if (document.activeElement !== box) {
+          box.value = data.shared_note_content || "";
+        }
+      }
+
+      async function saveCollabNote(mode) {
+        const proj = document.getElementById("global_project").value;
+        const dateStr = document.getElementById("global_date").value.trim();
+        const author =
+          document.getElementById("user_author").value.trim() || "同事";
+        const content = document.getElementById("collab_note_box").value;
+
+        const fd = new FormData();
+        fd.append("project_code", proj);
+        fd.append("date_str", dateStr);
+        fd.append("author_name", author);
+        fd.append("note_content", content);
+        fd.append("mode", mode);
+
+        const res = await fetch("/api/save-collab-note", {
+          method: "POST",
+          body: fd,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          document.getElementById("collab_note_box").value = data.full_text;
+          alert(`共編筆記已儲存至 [${data.resolved_project} / ${dateStr}]`);
+          refreshSessionMaterials();
+        } else {
+          const err = await res.json();
+          alert("儲存失敗：" + (err.detail || "未知錯誤"));
+        }
+      }
+
+      async function triggerRerunPipeline() {
+        const proj = document.getElementById("global_project").value;
+        const dateStr = document.getElementById("global_date").value.trim();
+        const genSa = document.getElementById("rerun_sa_chk").checked;
+
+        const fd = new FormData();
+        fd.append("project_code", proj);
+        fd.append("date_str", dateStr);
+        fd.append("generate_sa", genSa ? "true" : "false");
+        fd.append("model_spec", document.getElementById("global_model").value);
+        const res = await fetch("/api/rerun-pipeline", {
+          method: "POST",
+          body: fd,
+        });
+        const data = await res.json();
+        if (res.ok) {
+          alert(
+            `已啟動重新融合產出（專案：[${data.resolved_project}]），請在下方查看進度。`,
+          );
+          refreshStatus();
+        }
+      }
+
+      // ================= 3. 補傳檔案表單 =================
+      document
+        .getElementById("uploadForm")
+        .addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          fd.append(
+            "project_code",
+            document.getElementById("global_project").value,
+          );
+          fd.append(
+            "date_str",
+            document.getElementById("global_date").value.trim(),
+          );
+          fd.append(
+            "model_spec",
+            document.getElementById("global_model").value,
+          );
+
+          const res = await fetch("/submit", { method: "POST", body: fd });
+          const data = await res.json();
+          if (res.ok) {
+            alert(`已歸類至專案 [${data.resolved_project}] 並啟動背景生成。`);
+            e.target.reset();
+            refreshStatus();
+            refreshSessionMaterials();
+          } else {
+            alert(data.detail || "送出失敗");
+          }
+        });
+
+      // ================= 4. 狀態、下載區與即時 Log 輪詢 =================
+      async function refreshStatus() {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+
+        if (!mediaRecorder || mediaRecorder.state === "inactive") {
+          const badge = document.getElementById("rec_badge");
+          if (data.manual_locked) {
+            badge.className =
+              "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200";
+            badge.innerText = "其他同事正在手動錄音中（排程已暫停）";
+          } else {
+            badge.className =
+              "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200";
+            badge.innerText = "待命中（背景排程正常監控）";
+          }
+        }
+
+        const tbody = document.getElementById("task_tbody");
+        if (data.tasks.length > 0) {
+          tbody.innerHTML = data.tasks
+            .map(
+              (t) =>
+                `<tr class="hover:bg-slate-50"><td class="px-4 py-2.5 font-mono text-xs">${t.id}</td><td class="px-4 py-2.5 font-semibold text-slate-800">${t.project}</td><td class="px-4 py-2.5">${t.date}</td><td class="px-4 py-2.5 text-slate-500">${t.created_at}</td><td class="px-4 py-2.5 text-slate-500">${t.finished_at}</td><td class="px-4 py-2.5">${t.status}</td></tr>`,
+            )
+            .join("");
+        }
+
+        const logBox = document.getElementById("system_log_box");
+        if (data.recent_logs) {
+          logBox.innerText = data.recent_logs;
+          logBox.scrollTop = logBox.scrollHeight;
+        }
+      }
+
+      async function refreshOutputs() {
+        const res = await fetch("/api/outputs");
+        const grouped = await res.json();
+        const area = document.getElementById("outputs_area");
+        const projKeys = Object.keys(grouped);
+        if (projKeys.length === 0) {
+          area.innerHTML = '<div class="text-slate-400">尚無產出文件</div>';
+          return;
+        }
+        area.innerHTML = projKeys
+          .map((proj, pIdx) => {
+            const datesObj = grouped[proj];
+            const dateKeys = Object.keys(datesObj);
+            const datesHtml = dateKeys
+              .map((dKey, dIdx) => {
+                const files = datesObj[dKey];
+                const filesHtml = files
+                  .map(
+                    (f) =>
+                      `<div class="flex items-center justify-between py-2.5 px-3 border-b border-dashed border-slate-200 last:border-b-0">
+          <div>
+            <span class="font-medium text-slate-800">${f.name}</span>
+            <span class="ml-2 text-xs text-slate-400">(${f.mtime})</span>
+          </div>
+          <a href="/download?path=${encodeURIComponent(f.rel_path)}" class="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition">下載 Word</a>
+        </div>`,
+                  )
+                  .join("");
+                return `<details ${dIdx === 0 ? "open" : ""} class="my-2.5 ml-3 border-l-2 border-blue-500 pl-4">
+        <summary class="py-1.5 font-semibold text-slate-700 cursor-pointer hover:text-blue-600">會議日期：${dKey}（${files.length} 份文件）</summary>
+        <div class="mt-1">${filesHtml}</div>
+      </details>`;
+              })
+              .join("");
+            return `<details ${pIdx === 0 ? "open" : ""} class="border border-slate-200 rounded-lg bg-slate-50/50 overflow-hidden">
+      <summary class="px-4 py-3 font-semibold text-slate-800 bg-slate-100/80 cursor-pointer hover:bg-slate-100">專案：${proj}（最近 ${dateKeys.length} 場會議）</summary>
+      <div class="p-3 bg-white">${datesHtml}</div>
+    </details>`;
+          })
+          .join("");
+      }
+
+      initPageMeta();
+      setInterval(() => {
+        refreshStatus();
+        refreshOutputs();
+      }, 5000);
+    </script>
+  </body>
+</html>

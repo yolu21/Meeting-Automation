@@ -13,6 +13,7 @@ notes/
 outputs/
 sa_workspace/
 templates/*
+logs/*
 *.wav
 *.mp3
 *.m4a
@@ -33,3 +34,5 @@ __pycache__/
 *$py.class
 .DS_Store
 Thumbs.db
+.vscode/
+cloudflared.exe

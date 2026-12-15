@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 import time
 import datetime
 from pathlib import Path
@@ -8,11 +9,13 @@ from llm_provider import transcribe_audio_unified
 
 load_dotenv()
 
-WATCH_DIR = os.getenv("DEFAULT_SAVE_DIR", r".\recordings\cloud_gemini")
-TRANSCRIPT_BASE_DIR = r".\transcripts"
+BASE_DIR = Path(__file__).resolve().parent.parent
+PROJECTS_CONFIG_PATH = BASE_DIR / "config" / "projects.json"
+WATCH_DIR = Path(os.getenv("DEFAULT_SAVE_DIR", str(BASE_DIR / "recordings" / "cloud_gemini")))
+TRANSCRIPT_BASE_DIR = BASE_DIR / "transcripts"
 
-os.makedirs(WATCH_DIR, exist_ok=True)
-os.makedirs(TRANSCRIPT_BASE_DIR, exist_ok=True)
+WATCH_DIR.mkdir(parents=True, exist_ok=True)
+TRANSCRIPT_BASE_DIR.mkdir(parents=True, exist_ok=True)
 
 TRANSCRIBE_PROMPT = """
 你是一位專業的台灣軟體開發與系統分析會議紀錄員。請將這段會議錄音完整、逐字轉錄為「台灣繁體中文」逐字稿。
@@ -23,6 +26,14 @@ TRANSCRIBE_PROMPT = """
 3. **忠實還原不擅自刪減：** 僅需適度移除無意義的口頭禪（如「呃、那個、就是說」），保留所有討論細節、數據條件、例外狀況與決議內容。
 4. **純粹輸出逐字稿：** 不要加上開場白或結語，直接從第一句對話開始輸出。
 """
+
+
+def get_project_provider(project_code: str):
+    """從 config/projects.json 讀取該專案指定的 llm_provider（若未設定則回傳 None 使用預設值）"""
+    if PROJECTS_CONFIG_PATH.exists():
+        cfg = json.loads(PROJECTS_CONFIG_PATH.read_text(encoding="utf-8")).get(project_code, {})
+        return cfg.get("llm_provider")
+    return None
 
 
 def wait_until_file_ready(filepath: str, timeout: int = 60) -> bool:
@@ -46,17 +57,17 @@ def get_target_transcript_dir(audio_path: Path) -> Path:
     """鏡像音檔的 '專案名稱/YYYYMMDD' 路徑結構建立逐字稿輸出資料夾"""
     parent_name = audio_path.parent.name
     grandparent_name = audio_path.parent.parent.name
-    watch_root_name = Path(WATCH_DIR).resolve().name
+    watch_root_name = WATCH_DIR.resolve().name
 
     if len(parent_name) == 8 and parent_name.isdigit():
         date_folder = parent_name
         if grandparent_name and grandparent_name != watch_root_name:
-            target_dir = Path(TRANSCRIPT_BASE_DIR) / grandparent_name / date_folder
+            target_dir = TRANSCRIPT_BASE_DIR / grandparent_name / date_folder
         else:
-            target_dir = Path(TRANSCRIPT_BASE_DIR) / "DEFAULT" / date_folder
+            target_dir = TRANSCRIPT_BASE_DIR / "DEFAULT" / date_folder
     else:
         date_folder = datetime.datetime.now().strftime("%Y%m%d")
-        target_dir = Path(TRANSCRIPT_BASE_DIR) / "DEFAULT" / date_folder
+        target_dir = TRANSCRIPT_BASE_DIR / "DEFAULT" / date_folder
 
     target_dir.mkdir(parents=True, exist_ok=True)
     return target_dir
@@ -68,18 +79,20 @@ def transcribe_audio_file(audio_path: str) -> str:
     target_dir = get_target_transcript_dir(audio_file_obj)
     output_txt_path = target_dir / f"{audio_file_obj.stem}.txt"
 
+    project_code = target_dir.parent.name
+    provider = get_project_provider(project_code)
+
     if output_txt_path.exists():
-        print(f"[略過] 逐字稿已存在：{target_dir.parent.name}/{target_dir.name}/{output_txt_path.name}")
+        print(f"[略過] 逐字稿已存在：{project_code}/{target_dir.name}/{output_txt_path.name}")
         return str(output_txt_path)
 
-    print(f"\n⏳ [開始處理] 偵測到音檔：{audio_file_obj.parent.parent.name}/{audio_file_obj.parent.name}/{audio_file_obj.name}")
+    print(f"\n⏳ [開始處理] 偵測到音檔：{project_code}/{audio_file_obj.parent.name}/{audio_file_obj.name}")
     if not wait_until_file_ready(audio_path):
         print(f"[錯誤] 檔案似乎仍在錄製中或無法讀取：{audio_path}")
         return ""
 
     try:
-        # 這裡會自動根據 .env 的 LLM_PROVIDER 決定走 Gemini 或 OpenAI
-        transcript_text = transcribe_audio_unified(audio_path, TRANSCRIBE_PROMPT)
+        transcript_text = transcribe_audio_unified(audio_path, TRANSCRIBE_PROMPT, provider=provider)
         output_txt_path.write_text(transcript_text, encoding="utf-8")
         print(f"✅ [轉錄完成] 已儲存至：{output_txt_path}")
         return str(output_txt_path)
@@ -91,14 +104,13 @@ def transcribe_audio_file(audio_path: str) -> str:
 
 def batch_transcribe_all():
     """單次批次模式：遞迴掃描所有專案與日期子資料夾內尚未轉錄的音檔"""
-    watch_path = Path(WATCH_DIR)
     print("=== 多專案批次逐字稿轉錄開始 ===")
-    print(f"• 掃描根目錄：{watch_path.resolve()}")
-    print(f"• 輸出根目錄：{Path(TRANSCRIPT_BASE_DIR).resolve()}\n")
+    print(f"• 掃描根目錄：{WATCH_DIR.resolve()}")
+    print(f"• 輸出根目錄：{TRANSCRIPT_BASE_DIR.resolve()}\n")
 
     audio_files = []
     for ext in ("*.wav", "*.mp3", "*.m4a"):
-        audio_files.extend(watch_path.rglob(ext))
+        audio_files.extend(WATCH_DIR.rglob(ext))
 
     if not audio_files:
         print("資料夾內目前沒有任何音訊檔。")

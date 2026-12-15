@@ -5,20 +5,25 @@ google_credentials.json
 *credentials*.json
 *service_account*.json
 projects.json
+
 # ================= 2. 會議資料與產出文件（保護 NDA 與公司機密） =================
 recordings/
 transcripts/
 notes/
 outputs/
 sa_workspace/
-templates/
+templates/*
 *.wav
 *.mp3
 *.m4a
 *.ogg
 *.txt
-!requirements.txt
 *.docx
+
+# 例外保留：給新使用者 clone 的必要範本與套件清單（必須放在 *.txt 與 *.docx 之後）
+!requirements.txt
+!templates/meeting_template_example.docx
+!templates/sa_template_example.docx
 
 # ================= 3. Python 虛擬環境與系統快取 =================
 venv/

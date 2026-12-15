@@ -21,10 +21,25 @@ Meeting-Automation/
 └── outputs/                        # [本機忽略] 最終產出的會議紀錄與 SA 文件（YYYYMMDD）
 ```
 
-# 快速安裝
+## 快速安裝與啟動（3 步驟）
 
-```
-python -m venv venv
-.\venv\Scripts\activate
-python -m pip install -r requirements.txt
-```
+### 1. 下載專案並安裝套件
+git clone <你的Repo網址>
+cd <專案資料夾名稱>
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+
+### 2. 填入 API Key（無須手動建立任何資料夾）
+複製 `.env.example` 為 `.env`（或直接啟動後編輯自動產生的 `.env`），填入以下必要資訊：
+- `GEMINI_API_KEY`（或 `OPENAI_API_KEY`）
+- `GOOGLE_ICS_URL`（若需自動監控日曆錄音）
+- `GOOGLE_SHEET_ID`（若需同步待辦至 Google Sheets，並將憑證檔存為 `google_credentials.json`）
+
+### 3. 啟動服務（系統會自動建立 recordings / transcripts / notes / outputs / sa_workspace）
+- **啟動網頁工作台（同事上傳筆記、手動錄音、下載成品）：**
+  python src/web_app.py
+  啟動後開啟瀏覽器前往 `http://localhost:8000`（內網同事可連 `http://<主機電腦名稱>:8000`）。
+
+- **啟動行事曆背景自動錄音（選用）：**
+  python src/recorder.py

@@ -155,7 +155,7 @@ def detect_discussed_forms(transcript_text: str, notes_text: str, provider: str 
 {notes_text if notes_text else "無"}
 
 【會議逐字稿】：
-{transcript_text[:25000]}
+{transcript_text[:80000]}
 """
     result = generate_structured_unified(
         prompt=prompt,

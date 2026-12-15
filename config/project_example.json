@@ -2,14 +2,15 @@
     "DEFAULT": {
         "project_name": "一般專案",
         "keywords": [
-            "內部", "技術"
+            "內部",
+            "技術"
         ],
-        "meeting_template": "templates/gen_meeting_template.docx",
+        "meeting_template": "templates/meeting_template_example.docx",
         "sa_template": null,
         "sheet_tab": "Tasks",
         "custom_prompt": "請整理為一般技術會議紀錄。"
     },
-    "XX_電子簽核": {
+    "BPM_電子簽核": {
         "project_name": "電子簽核系統",
         "keywords": [
             "電子簽核",
@@ -18,8 +19,8 @@
             "FSe7en",
             "表單"
         ],
-        "meeting_template": "templates/bpm_meeting_template.docx",
-        "sa_template": "templates/bpm_sa_template.docx",
+        "meeting_template": "templates/meeting_template_example.docx",
+        "sa_template": "templates/sa_template_example.docx",
         "sheet_tab": "電子簽核_Tasks",
         "custom_prompt": "本專案涉及電子簽核表單流程、SQL Server Stored Procedure 與資料表欄位變更，請特別精準保留 Table 名稱、欄位型別與簽核關卡邏輯。"
     }

@@ -51,13 +51,15 @@ class EngineerTask(BaseModel):
 
 class MeetingOutput(BaseModel):
     meeting_subject: str = Field(description="會議主旨")
-    meeting_datetime: str = Field(description="會議日期與時間，格式如 2026/12/14 14:00 - 15:30")
+    meeting_datetime: str = Field(description="會議日期與時間，格式如 2026/12/15 14:00 - 15:30")
+    location: str = Field(description="會議地點或線上會議室名稱，未提及則填 '線上會議 / 待確認'")
     attendees: List[str] = Field(description="出席人員名單")
     chairperson: str = Field(description="會議主席姓名（若未提及請填 '待確認'）")
     recorder: str = Field(description="會議記錄人姓名（若未提及請填 '待確認'）")
-    sections: List[MainSection] = Field(description="會議內容核心章節")
+    sections: List[MainSection] = Field(description="會議內容核心章節（大主題 一、二、三 與次標題 (一)、(二)）")
+    pending_items: List[str] = Field(description="會後仍待確認、待客戶回覆或下次追蹤的事項清單（不含編號）")
+    next_meeting_time: str = Field(description="下次會議預計日期與時間，未提及則填 '待定'")
     engineer_tasks: List[EngineerTask] = Field(description="萃取出給工程師執行的具體研發待辦事項")
-
 
 class ChunkDigest(BaseModel):
     period_topic: str = Field(description="本時段討論的核心主題")
@@ -226,6 +228,17 @@ def replace_cell_placeholders(cell, replacements: dict):
             set_run_font(run, size_pt=11)
             p.alignment = original_alignment
 
+def _insert_paragraph_after(anchor_elm, doc: Document, text: str, left_indent_pt: int = 0, bold: bool = False, size_pt: int = 11):
+    p = doc.add_paragraph()
+    if left_indent_pt > 0:
+        p.paragraph_format.left_indent = Pt(left_indent_pt)
+    p.paragraph_format.space_before = Pt(3 if bold else 1)
+    p.paragraph_format.space_after = Pt(2)
+    run = p.add_run(text)
+    set_run_font(run, size_pt=size_pt, bold=bold)
+    anchor_elm.addnext(p._p)
+    return p._p
+
 
 def export_meeting_from_template(project_code: str, project_cfg: dict, data: MeetingOutput, date_str: str) -> Path:
     configured_tpl = Path(project_cfg.get("meeting_template", str(FALLBACK_MEETING_TEMPLATE)))
@@ -243,59 +256,157 @@ def export_meeting_from_template(project_code: str, project_cfg: dict, data: Mee
     safe_title = "".join([c for c in data.meeting_subject if c.isalnum() or c in (' ', '_', '-')]).strip() or "會議紀錄"
     out_path = out_dir / f"{date_str}_{safe_title}_會議紀錄.docx"
 
+    # 自動刪除同專案、同日期底下舊版的會議紀錄，避免新舊檔案並存
+    for old_doc in out_dir.glob(f"{date_str}_*_會議紀錄.docx"):
+        if old_doc != out_path:
+            try:
+                old_doc.unlink()
+            except Exception:
+                pass
+
     doc = Document(template_to_use)
 
     replacements = {
         "{{MEETING_SUBJECT}}": data.meeting_subject,
         "{{MEETING_DATETIME}}": data.meeting_datetime,
+        "{{LOCATION}}": data.location,
         "{{ATTENDEES}}": "、".join(data.attendees) if data.attendees else "",
         "{{CHAIRPERSON}}": data.chairperson,
         "{{RECORDER}}": data.recorder,
+        "{{NEXT_MEETING}}": data.next_meeting_time,
     }
 
-    visited_cells = set()
-    for table in doc.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                if cell._tc in visited_cells:
-                    continue
-                visited_cells.add(cell._tc)
+    # 檢查範本是否為「佔位符模式」或「範例樣板模式 (gen_meeting_template.docx)」
+    full_doc_text = "\n".join([p.text for p in doc.paragraphs] + [c.text for t in doc.tables for r in t.rows for c in r.cells])
+    has_placeholders = ("{{" in full_doc_text and "}}" in full_doc_text)
 
-                if "{{大主題名稱}}" in cell.text:
-                    cell.text = ""
-                    first_paragraph = True
+    if not has_placeholders:
+        # ===== 模式 A：直接適配目前無佔位符的 gen_meeting_template.docx =====
+        attendees_str = "、".join(data.attendees) if data.attendees else "待確認"
+        paragraphs = list(doc.paragraphs)
 
-                    for m_idx, sec in enumerate(data.sections, start=1):
-                        main_cn = int_to_chinese(m_idx)
-                        p_main = cell.paragraphs[0] if first_paragraph else cell.add_paragraph()
-                        first_paragraph = False
-                        p_main.paragraph_format.space_before = Pt(6)
-                        p_main.paragraph_format.space_after = Pt(2)
-                        run_main = p_main.add_run(f"{main_cn}、{sec.main_title}")
-                        set_run_font(run_main, size_pt=11, bold=True)
+        summary_anchor = None
+        pending_anchor = None
 
-                        for s_idx, sub in enumerate(sec.sub_sections, start=1):
-                            sub_cn = int_to_chinese(s_idx)
-                            p_sub = cell.add_paragraph()
-                            p_sub.paragraph_format.left_indent = Pt(12)
-                            p_sub.paragraph_format.space_after = Pt(2)
-                            run_sub = p_sub.add_run(f"({sub_cn}) {sub.sub_title}")
-                            set_run_font(run_sub, size_pt=11, bold=True)
+        for p in paragraphs:
+            txt = p.text.strip()
+            if txt.startswith("會議主旨："):
+                p.text = ""
+                set_run_font(p.add_run(f"會議主旨：{data.meeting_subject}"), size_pt=12, bold=True)
+            elif txt.startswith("日期時間："):
+                p.text = ""
+                set_run_font(p.add_run(f"日期時間：{data.meeting_datetime}"), size_pt=11)
+            elif txt.startswith("地點："):
+                p.text = ""
+                set_run_font(p.add_run(f"地點：{data.location}"), size_pt=11)
+            elif txt.startswith("出席人員："):
+                p.text = ""
+                set_run_font(p.add_run(f"出席人員：{attendees_str}"), size_pt=11)
+            elif txt.startswith("主席："):
+                p.text = ""
+                set_run_font(p.add_run(f"主席：{data.chairperson}"), size_pt=11)
+            elif txt.startswith("記錄："):
+                p.text = ""
+                set_run_font(p.add_run(f"記錄：{data.recorder}"), size_pt=11)
+            elif txt.startswith("時間："):
+                p.text = ""
+                set_run_font(p.add_run(f"時間：{data.next_meeting_time}"), size_pt=11)
+            elif "會議記錄摘要" in txt:
+                p.text = ""
+                set_run_font(p.add_run("會議記錄摘要"), size_pt=12, bold=True)
+                summary_anchor = p._p
+            elif "後續待確認事項" in txt:
+                p.text = ""
+                set_run_font(p.add_run("後續待確認事項"), size_pt=12, bold=True)
+                pending_anchor = p._p
+            elif "下次會議" in txt:
+                p.text = ""
+                set_run_font(p.add_run("下次會議"), size_pt=12, bold=True)
+            elif txt in ("標題2", "內文(編號)", "待確認事項"):
+                # 移除範本原本的範例佔位段落
+                p._p.getparent().remove(p._p)
 
-                            for i_idx, item_text in enumerate(sub.items, start=1):
-                                p_item = cell.add_paragraph()
-                                p_item.paragraph_format.left_indent = Pt(24)
-                                p_item.paragraph_format.space_after = Pt(2)
-                                run_item = p_item.add_run(f"{i_idx}. {item_text}")
-                                set_run_font(run_item, size_pt=11, bold=False)
-                else:
-                    replace_cell_placeholders(cell, replacements)
+        # 插入一、二、三階層會議記錄摘要
+        if summary_anchor is not None:
+            curr = summary_anchor
+            for m_idx, sec in enumerate(data.sections, start=1):
+                main_cn = int_to_chinese(m_idx)
+                curr = _insert_paragraph_after(curr, doc, f"{main_cn}、{sec.main_title}", left_indent_pt=0, bold=True, size_pt=11.5)
+                for s_idx, sub in enumerate(sec.sub_sections, start=1):
+                    sub_cn = int_to_chinese(s_idx)
+                    curr = _insert_paragraph_after(curr, doc, f"({sub_cn}) {sub.sub_title}", left_indent_pt=12, bold=True, size_pt=11)
+                    for i_idx, item_text in enumerate(sub.items, start=1):
+                        curr = _insert_paragraph_after(curr, doc, f"{i_idx}. {item_text}", left_indent_pt=24, bold=False, size_pt=11)
+
+        # 插入後續待確認事項
+        if pending_anchor is not None:
+            curr = pending_anchor
+            pendings = data.pending_items if data.pending_items else ["無額外待確認事項。"]
+            for idx, item_txt in enumerate(pendings, start=1):
+                curr = _insert_paragraph_after(curr, doc, f"{idx}. {item_txt}", left_indent_pt=12, bold=False, size_pt=11)
+
+    else:
+        # ===== 模式 B：專案專屬表格/段落佔位符模式 =====
+        for p in list(doc.paragraphs):
+            if "{{大主題名稱}}" in p.text:
+                p.text = ""
+                curr = p._p
+                for m_idx, sec in enumerate(data.sections, start=1):
+                    main_cn = int_to_chinese(m_idx)
+                    curr = _insert_paragraph_after(curr, doc, f"{main_cn}、{sec.main_title}", left_indent_pt=0, bold=True, size_pt=11)
+                    for s_idx, sub in enumerate(sec.sub_sections, start=1):
+                        sub_cn = int_to_chinese(s_idx)
+                        curr = _insert_paragraph_after(curr, doc, f"({sub_cn}) {sub.sub_title}", left_indent_pt=12, bold=True, size_pt=11)
+                        for i_idx, item_text in enumerate(sub.items, start=1):
+                            curr = _insert_paragraph_after(curr, doc, f"{i_idx}. {item_text}", left_indent_pt=24, bold=False, size_pt=11)
+            else:
+                orig = p.text
+                new_t = orig
+                for k, v in replacements.items():
+                    if k in new_t:
+                        new_t = new_t.replace(k, v)
+                if new_t != orig:
+                    p.text = ""
+                    set_run_font(p.add_run(new_t), size_pt=11)
+
+        visited_cells = set()
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    if cell._tc in visited_cells:
+                        continue
+                    visited_cells.add(cell._tc)
+
+                    if "{{大主題名稱}}" in cell.text:
+                        cell.text = ""
+                        first_paragraph = True
+                        for m_idx, sec in enumerate(data.sections, start=1):
+                            main_cn = int_to_chinese(m_idx)
+                            p_main = cell.paragraphs[0] if first_paragraph else cell.add_paragraph()
+                            first_paragraph = False
+                            p_main.paragraph_format.space_before = Pt(6)
+                            p_main.paragraph_format.space_after = Pt(2)
+                            set_run_font(p_main.add_run(f"{main_cn}、{sec.main_title}"), size_pt=11, bold=True)
+
+                            for s_idx, sub in enumerate(sec.sub_sections, start=1):
+                                sub_cn = int_to_chinese(s_idx)
+                                p_sub = cell.add_paragraph()
+                                p_sub.paragraph_format.left_indent = Pt(12)
+                                p_sub.paragraph_format.space_after = Pt(2)
+                                set_run_font(p_sub.add_run(f"({sub_cn}) {sub.sub_title}"), size_pt=11, bold=True)
+
+                                for i_idx, item_text in enumerate(sub.items, start=1):
+                                    p_item = cell.add_paragraph()
+                                    p_item.paragraph_format.left_indent = Pt(24)
+                                    p_item.paragraph_format.space_after = Pt(2)
+                                    set_run_font(p_item.add_run(f"{i_idx}. {item_text}"), size_pt=11, bold=False)
+                    else:
+                        replace_cell_placeholders(cell, replacements)
 
     doc.save(out_path)
     print(f"✅ [會議紀錄完成] {out_path}")
     return out_path
-
-
+    
 # ================= 5. 寫入對應專案的 Google Sheets 分頁（含防重複檢查） =================
 def push_tasks_to_google_sheets(project_cfg: dict, data: MeetingOutput):
     if not GOOGLE_SHEET_ID:
@@ -325,13 +436,18 @@ def push_tasks_to_google_sheets(project_cfg: dict, data: MeetingOutput):
         except gspread.WorksheetNotFound:
             worksheet = spreadsheet.add_worksheet(title=target_tab, rows=1000, cols=15)
 
+        # 讀取現有所有列，並過濾掉尾端全空的殘留空白列，確保緊接在最後一筆資料下方
         existing_records = worksheet.get_all_values()
+        while existing_records and not any(cell.strip() for cell in existing_records[-1]):
+            existing_records.pop()
+
         if not existing_records:
             headers = [
                 "建立日期", "會議主旨", "模組/類型", "任務標題", "負責工程師",
                 "優先級", "預計完成日", "技術執行細節", "驗收標準", "目前狀態", "備註"
             ]
-            worksheet.append_row(headers, value_input_option="USER_ENTERED")
+            worksheet.update(range_name="A1:K1", values=[headers], value_input_option="USER_ENTERED")
+            existing_records = [headers]
             existing_keys = set()
         else:
             existing_keys = {(row[1], row[3]) for row in existing_records[1:] if len(row) >= 4}
@@ -357,14 +473,30 @@ def push_tasks_to_google_sheets(project_cfg: dict, data: MeetingOutput):
             ])
 
         if rows_to_append:
-            worksheet.append_rows(rows_to_append, value_input_option="USER_ENTERED")
-            print(f"✅ [Google Sheets 寫入完成] 新增 {len(rows_to_append)} 筆待辦（略過 {skipped_count} 筆已存在項目）！")
+            start_row = len(existing_records) + 1
+            end_row = start_row + len(rows_to_append) - 1
+            target_range = f"A{start_row}:K{end_row}"
+
+            # 1. 緊接在最後一筆資料正下方寫入新列
+            worksheet.update(range_name=target_range, values=rows_to_append, value_input_option="USER_ENTERED")
+
+            # 2. 將本次新增的列範圍標註為黃色底色
+            worksheet.format(
+                target_range,
+                {
+                    "backgroundColor": {
+                        "red": 1.0,
+                        "green": 0.96,
+                        "blue": 0.6
+                    }
+                }
+            )
+            print(f"✅ [Google Sheets 寫入完成] 已於第 {start_row}~{end_row} 列新增 {len(rows_to_append)} 筆待辦並標註黃色（略過 {skipped_count} 筆已存在項目）！")
         else:
             print(f"ℹ️ [Google Sheets] 所有 {skipped_count} 筆待辦皆已存在於「{target_tab}」，未重複新增。")
 
     except Exception as e:
         print(f"❌ [Google Sheets 寫入異常] {e}")
-
 
 # ================= 6. 主程式：自動巡檢當日所有專案資料夾 =================
 def run_daily_generation(target_date: str):

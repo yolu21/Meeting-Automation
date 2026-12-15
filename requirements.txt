@@ -9,11 +9,13 @@ python-docx
 gspread
 google-auth
 numpy
+scipy
 sounddevice
 requests
 icalendar
 recurring-ical-events
 python-dateutil
 pytz
+tzdata
 keyboard
 plyer

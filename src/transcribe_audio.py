@@ -1,0 +1,123 @@
+import os
+import sys
+import time
+import datetime
+from pathlib import Path
+from dotenv import load_dotenv
+from llm_provider import transcribe_audio_unified
+
+load_dotenv()
+
+WATCH_DIR = os.getenv("DEFAULT_SAVE_DIR", r".\recordings\cloud_gemini")
+TRANSCRIPT_BASE_DIR = r".\transcripts"
+
+os.makedirs(WATCH_DIR, exist_ok=True)
+os.makedirs(TRANSCRIPT_BASE_DIR, exist_ok=True)
+
+TRANSCRIBE_PROMPT = """
+你是一位專業的台灣軟體開發與系統分析會議紀錄員。請將這段會議錄音完整、逐字轉錄為「台灣繁體中文」逐字稿。
+
+### 轉錄規範：
+1. **區分說話者與時間戳記：** 請依據聲線變化區分不同發言人（例如：`[00:01:23] 說話者 A：`），若對話中有明確稱呼對方姓名或職稱，可直接替換為該姓名。
+2. **保留技術專有名詞：** 軟體開發、資料庫與系統名詞（如 API、Schema、Table、Stored Procedure、BPM、FSe7en、JSON、Webhook、GitHub 等）請保留原文英文或業界慣用寫法，切勿強行音譯成奇怪的中文。
+3. **忠實還原不擅自刪減：** 僅需適度移除無意義的口頭禪（如「呃、那個、就是說」），保留所有討論細節、數據條件、例外狀況與決議內容。
+4. **純粹輸出逐字稿：** 不要加上開場白或結語，直接從第一句對話開始輸出。
+"""
+
+
+def wait_until_file_ready(filepath: str, timeout: int = 60) -> bool:
+    """等待錄音檔完全寫入並釋放檔案鎖定"""
+    start_time = time.time()
+    last_size = -1
+    while time.time() - start_time < timeout:
+        try:
+            current_size = os.path.getsize(filepath)
+            if current_size > 0 and current_size == last_size:
+                with open(filepath, "rb"):
+                    return True
+            last_size = current_size
+        except (OSError, PermissionError):
+            pass
+        time.sleep(2)
+    return False
+
+
+def get_target_transcript_dir(audio_path: Path) -> Path:
+    """鏡像音檔的 '專案名稱/YYYYMMDD' 路徑結構建立逐字稿輸出資料夾"""
+    parent_name = audio_path.parent.name
+    grandparent_name = audio_path.parent.parent.name
+    watch_root_name = Path(WATCH_DIR).resolve().name
+
+    if len(parent_name) == 8 and parent_name.isdigit():
+        date_folder = parent_name
+        if grandparent_name and grandparent_name != watch_root_name:
+            target_dir = Path(TRANSCRIPT_BASE_DIR) / grandparent_name / date_folder
+        else:
+            target_dir = Path(TRANSCRIPT_BASE_DIR) / "DEFAULT" / date_folder
+    else:
+        date_folder = datetime.datetime.now().strftime("%Y%m%d")
+        target_dir = Path(TRANSCRIPT_BASE_DIR) / "DEFAULT" / date_folder
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    return target_dir
+
+
+def transcribe_audio_file(audio_path: str) -> str:
+    """呼叫統一轉接器 (Gemini 或 OpenAI) 進行逐字稿轉錄，並存入對應 專案/日期 資料夾"""
+    audio_file_obj = Path(audio_path).resolve()
+    target_dir = get_target_transcript_dir(audio_file_obj)
+    output_txt_path = target_dir / f"{audio_file_obj.stem}.txt"
+
+    if output_txt_path.exists():
+        print(f"[略過] 逐字稿已存在：{target_dir.parent.name}/{target_dir.name}/{output_txt_path.name}")
+        return str(output_txt_path)
+
+    print(f"\n⏳ [開始處理] 偵測到音檔：{audio_file_obj.parent.parent.name}/{audio_file_obj.parent.name}/{audio_file_obj.name}")
+    if not wait_until_file_ready(audio_path):
+        print(f"[錯誤] 檔案似乎仍在錄製中或無法讀取：{audio_path}")
+        return ""
+
+    try:
+        # 這裡會自動根據 .env 的 LLM_PROVIDER 決定走 Gemini 或 OpenAI
+        transcript_text = transcribe_audio_unified(audio_path, TRANSCRIBE_PROMPT)
+        output_txt_path.write_text(transcript_text, encoding="utf-8")
+        print(f"✅ [轉錄完成] 已儲存至：{output_txt_path}")
+        return str(output_txt_path)
+
+    except Exception as e:
+        print(f"❌ [轉錄失敗] {audio_file_obj.name} 發生錯誤：{e}")
+        return ""
+
+
+def batch_transcribe_all():
+    """單次批次模式：遞迴掃描所有專案與日期子資料夾內尚未轉錄的音檔"""
+    watch_path = Path(WATCH_DIR)
+    print("=== 多專案批次逐字稿轉錄開始 ===")
+    print(f"• 掃描根目錄：{watch_path.resolve()}")
+    print(f"• 輸出根目錄：{Path(TRANSCRIPT_BASE_DIR).resolve()}\n")
+
+    audio_files = []
+    for ext in ("*.wav", "*.mp3", "*.m4a"):
+        audio_files.extend(watch_path.rglob(ext))
+
+    if not audio_files:
+        print("資料夾內目前沒有任何音訊檔。")
+        return
+
+    for file_path in sorted(audio_files):
+        result = transcribe_audio_file(str(file_path))
+        if result:
+            time.sleep(4)
+
+    print("\n🎉 所有新音檔已處理完畢，程式自動結束！")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        target_file = sys.argv[1]
+        if os.path.exists(target_file):
+            transcribe_audio_file(target_file)
+        else:
+            print(f"找不到指定檔案：{target_file}")
+    else:
+        batch_transcribe_all()

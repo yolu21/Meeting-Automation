@@ -1,0 +1,13 @@
+sounddevice
+numpy
+plyer
+keyboard
+requests
+icalendar
+recurring-ical-events
+python-dotenv
+google-genai
+python-docx
+pydantic
+gspread
+google-auth

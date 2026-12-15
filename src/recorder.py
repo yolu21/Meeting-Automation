@@ -41,6 +41,7 @@ SILENCE_THRESHOLD = 0.002            # 靜音音量門檻 (底噪大可調高至
 WARN_SILENCE_SECONDS = 20            # 連續無聲 20 秒：跳警告提醒
 AUTO_END_SILENCE_SECONDS = 900       # 連續無聲 900 秒 (15分鐘)：判定提早散會並停錄，避免中場休息斷錄
 EARLY_STOP_HOTKEY = "ctrl+alt+e"     # 手動提早結束會議快捷鍵
+
 # ==========================================
 
 if not GOOGLE_ICS_URLS:
@@ -57,8 +58,20 @@ ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 BASE_DIR = CURRENT_DIR.parent
 PROJECTS_CONFIG_PATH = BASE_DIR / "config" / "projects.json"
+MANUAL_LOCK_FILE = BASE_DIR / ".manual_recording.lock" #啟動手動錄音，recorder.py 若正在自動錄音會立刻停止
 
-
+def is_manual_recording_active() -> bool:
+    """檢查目前是否有手動網頁錄音正在進行（若鎖定檔超過 4 小時視為過期自動清除）"""
+    if not MANUAL_LOCK_FILE.exists():
+        return False
+    try:
+        age = time.time() - MANUAL_LOCK_FILE.stat().st_mtime
+        if age > 14400:
+            MANUAL_LOCK_FILE.unlink(missing_ok=True)
+            return False
+        return True
+    except Exception:
+        return False
 def set_prevent_sleep(prevent: bool):
     """錄音期間阻止 Windows 自動睡眠"""
     try:
@@ -289,7 +302,11 @@ def record_worker(meeting_uid, project_code, meeting_name):
                                 wf.writeframes(data.tobytes())
 
                                 silence_duration = time.time() - last_sound_time
-
+                                # 手動錄音優先：一旦偵測到網頁手動錄音啟動，立刻停掉自動錄音
+                                if is_manual_recording_active():
+                                    stop_reason = "偵測到網頁手動錄音啟動（手動優先），自動錄音已禮讓停止"
+                                    manual_stop_requested = True
+                                    break
                                 if silence_duration > WARN_SILENCE_SECONDS and not warned_silence:
                                     trigger_alert(
                                         "錄音無聲提醒",
@@ -340,8 +357,12 @@ def main():
     print(f"• 自動散會判定：連續無聲 {AUTO_END_SILENCE_SECONDS} 秒\n")
 
     current_thread = None
-
     while True:
+        if is_manual_recording_active():
+            if is_recording:
+                is_recording = False
+            time.sleep(5)
+            continue
         meeting_uid, project_code, meeting_name = get_current_google_meeting()
 
         if meeting_name and not is_recording:

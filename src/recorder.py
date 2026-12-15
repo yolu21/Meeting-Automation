@@ -18,16 +18,19 @@ import re
 import json
 from pathlib import Path
 
-# 確保能正確匯入同目錄下的 Step 2 ~ Step 4 模組
+
+# 確保能正確匯入同目錄下的 Step 2 ~ Step 4 與通知模組
 CURRENT_DIR = Path(__file__).resolve().parent
 if str(CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(CURRENT_DIR))
+
+from notifier import notify_pipeline_result
 
 # 載入 .env 環境變數
 load_dotenv()
 
 # ================= 設定區 =================
-GOOGLE_ICS_URL = os.getenv("GOOGLE_ICS_URL")
+GOOGLE_ICS_URLS = [u.strip() for u in os.getenv("GOOGLE_ICS_URL", "").split(",") if u.strip()]
 SAVE_DIR = os.getenv("DEFAULT_SAVE_DIR", r".\recordings\cloud_gemini")
 
 SAMPLE_RATE = 16000                  # 16kHz 最適合語音辨識
@@ -40,7 +43,7 @@ AUTO_END_SILENCE_SECONDS = 900       # 連續無聲 900 秒 (15分鐘)：判定�
 EARLY_STOP_HOTKEY = "ctrl+alt+e"     # 手動提早結束會議快捷鍵
 # ==========================================
 
-if not GOOGLE_ICS_URL:
+if not GOOGLE_ICS_URLS:
     raise ValueError("找不到 GOOGLE_ICS_URL，請確認 .env 檔案已正確設定！")
 
 os.makedirs(SAVE_DIR, exist_ok=True)
@@ -68,7 +71,7 @@ def set_prevent_sleep(prevent: bool):
 
 
 def trigger_alert(title, message, beep=True):
-    """桌面通知與提示音"""
+    """錄音開始/結束與無聲警告的本機桌面通知"""
     print(f"\n[通知] {title}: {message}")
     if beep:
         try:
@@ -141,43 +144,45 @@ def parse_project_and_title(summary: str):
 
 
 def get_current_google_meeting():
-    """讀取 Google 日曆 .ics 當下進行中的會議，並解析專案代碼"""
-    try:
-        resp = requests.get(GOOGLE_ICS_URL, timeout=10)
-        resp.raise_for_status()
-        cal = icalendar.Calendar.from_ical(resp.content)
+    """讀取 Google 日曆 .ics（支援多組網址）當下進行中的會議，並解析專案代碼"""
+    now = datetime.datetime.now(datetime.timezone.utc)
 
-        now = datetime.datetime.now(datetime.timezone.utc)
-        events = recurring_ical_events.of(cal).between(
-            now - datetime.timedelta(days=1),
-            now + datetime.timedelta(days=1)
-        )
+    for ics_url in GOOGLE_ICS_URLS:
+        try:
+            resp = requests.get(ics_url, timeout=10)
+            resp.raise_for_status()
+            cal = icalendar.Calendar.from_ical(resp.content)
 
-        for event in events:
-            if str(event.get('STATUS', '')).upper() == 'CANCELLED':
-                continue
+            events = recurring_ical_events.of(cal).between(
+                now - datetime.timedelta(days=1),
+                now + datetime.timedelta(days=1)
+            )
 
-            dtstart = event.get('DTSTART').dt
-            dtend = event.get('DTEND').dt
+            for event in events:
+                if str(event.get('STATUS', '')).upper() == 'CANCELLED':
+                    continue
 
-            if isinstance(dtstart, datetime.datetime) and isinstance(dtend, datetime.datetime):
-                if dtstart.tzinfo is None:
-                    dtstart = dtstart.replace(tzinfo=datetime.timezone.utc)
-                if dtend.tzinfo is None:
-                    dtend = dtend.replace(tzinfo=datetime.timezone.utc)
+                dtstart = event.get('DTSTART').dt
+                dtend = event.get('DTEND').dt
 
-                if dtstart <= now <= dtend:
-                    uid = str(event.get('UID', ''))
-                    meeting_uid = f"{uid}_{dtstart.strftime('%Y%m%d%H%M')}"
-                    if meeting_uid in completed_meeting_ids:
-                        continue
+                if isinstance(dtstart, datetime.datetime) and isinstance(dtend, datetime.datetime):
+                    if dtstart.tzinfo is None:
+                        dtstart = dtstart.replace(tzinfo=datetime.timezone.utc)
+                    if dtend.tzinfo is None:
+                        dtend = dtend.replace(tzinfo=datetime.timezone.utc)
 
-                    summary = str(event.get('SUMMARY', '未命名會議'))
-                    project_code, safe_title = parse_project_and_title(summary)
-                    return meeting_uid, project_code, safe_title
+                    if dtstart <= now <= dtend:
+                        uid = str(event.get('UID', ''))
+                        meeting_uid = f"{uid}_{dtstart.strftime('%Y%m%d%H%M')}"
+                        if meeting_uid in completed_meeting_ids:
+                            continue
 
-    except Exception as e:
-        print(f"[Google 行事曆讀取異常] {e}")
+                        summary = str(event.get('SUMMARY', '未命名會議'))
+                        project_code, safe_title = parse_project_and_title(summary)
+                        return meeting_uid, project_code, safe_title
+
+        except Exception as e:
+            print(f"[Google 行事曆讀取異常] {e}")
 
     return None, None, None
 
@@ -192,11 +197,11 @@ def audio_callback(indata, frames, time_info, status):
     audio_queue.put(indata.copy())
 
 
-def _auto_run_after_meeting(proj_code: str, date_s: str):
-    """會後背景自動執行：轉逐字稿 -> 產會議紀錄 & 寫入 Google Sheets -> 視需求產出 SA"""
+def _auto_run_after_meeting(proj_code: str, date_s: str, recorded_files: list):
+    """會後背景自動執行：精準轉錄本次錄音 -> 產會議紀錄 & 寫入 Google Sheets -> 視需求產出 SA -> 發送桌面與 LINE 通知"""
     print(f"\n🚀 [會後自動流水線啟動] 專案：{proj_code} | 日期：{date_s}")
     try:
-        from transcribe_audio import batch_transcribe_all
+        from transcribe_audio import transcribe_audio_file
         from generate_docs import (
             collect_project_daily_inputs,
             get_project_config,
@@ -206,8 +211,9 @@ def _auto_run_after_meeting(proj_code: str, date_s: str):
             check_if_sa_requested,
         )
 
-        # 1. Step 2：將剛錄好的音檔轉成逐字稿
-        batch_transcribe_all()
+        # 1. Step 2：只轉錄本次剛錄製的音檔（不重掃其他歷史資料夾）
+        for wav_path in recorded_files:
+            transcribe_audio_file(wav_path)
 
         # 2. Step 3：融合逐字稿與筆記，產出會議紀錄 Word 並同步 Google Sheets
         t_text, n_text = collect_project_daily_inputs(proj_code, date_s)
@@ -218,16 +224,29 @@ def _auto_run_after_meeting(proj_code: str, date_s: str):
             push_tasks_to_google_sheets(cfg, data)
 
             # 3. Step 4：若筆記中有寫 #SA，自動接續產出/更新 SA 規格書
-            if check_if_sa_requested(date_s):
+            run_sa = check_if_sa_requested(date_s)
+            if run_sa:
                 print("\n📐 偵測到 #SA 標記，自動接續產出 SA 規格書...")
                 from generate_sa import run_daily_sa_generation
                 run_daily_sa_generation(date_s)
 
-        trigger_alert("會議文件已自動產出完成！", f"[{proj_code}] 逐字稿與會議紀錄皆已就緒，可至網頁工作台查看下載。")
+            # 4. 發送 Windows 桌面通知 ＋ LINE 好友推播通知
+            notify_pipeline_result(
+                project_code=proj_code,
+                date_str=date_s,
+                task_count=len(data.engineer_tasks),
+                sa_generated=run_sa,
+                success=True,
+            )
 
     except Exception as e:
         print(f"❌ [會後自動產出異常] {e}")
-        trigger_alert("會後自動產出失敗", f"請檢查終端機錯誤訊息或透過網頁手動重跑：{e}")
+        notify_pipeline_result(
+            project_code=proj_code,
+            date_str=date_s,
+            success=False,
+            error_msg=str(e),
+        )
 
 
 def record_worker(meeting_uid, project_code, meeting_name):
@@ -235,6 +254,7 @@ def record_worker(meeting_uid, project_code, meeting_name):
     global is_recording, manual_stop_requested, last_sound_time
     part = 1
     stop_reason = "行事曆會議時間結束"
+    recorded_files = []
     set_prevent_sleep(True)
 
     today_str = datetime.datetime.now().strftime("%Y%m%d")
@@ -259,6 +279,7 @@ def record_worker(meeting_uid, project_code, meeting_name):
                         wf.setsampwidth(2)
                         wf.setframerate(SAMPLE_RATE)
 
+                        recorded_files.append(filename)
                         print(f"🔴 [錄音中] {os.path.basename(filename)} (按 {EARLY_STOP_HOTKEY} 可提早結束)")
                         start_chunk_time = time.time()
 
@@ -303,10 +324,10 @@ def record_worker(meeting_uid, project_code, meeting_name):
 
         trigger_alert("會議錄音已結束", f"原因：{stop_reason}\n檔案已儲存至 {daily_save_dir}，即將在背景自動轉檔...")
 
-        # 啟動背景執行緒接續跑 Step 2 ~ Step 4，不阻塞下一場會議的日曆監控
+        # 啟動背景執行緒接續跑 Step 2 ~ Step 4 並發送通知
         threading.Thread(
             target=_auto_run_after_meeting,
-            args=(project_code, today_str),
+            args=(project_code, today_str, recorded_files),
             daemon=True
         ).start()
 

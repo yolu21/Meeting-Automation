@@ -10,6 +10,8 @@ import threading
 from pathlib import Path
 from typing import List
 from dotenv import load_dotenv
+from notifier import notify_pipeline_result
+from fastapi import Request
 
 CURRENT_DIR = Path(__file__).resolve().parent
 if str(CURRENT_DIR) not in sys.path:
@@ -193,31 +195,28 @@ def execute_full_pipeline(
     generate_sa: bool,
     target_audio_paths: List[str] = None,
 ):
-    """背景執行精準流水線：僅轉錄本次指定音檔 -> 融合同場會議逐字稿與筆記 -> 產會議紀錄 & SA"""
+    """背景執行精準流水線：僅轉錄本次指定音檔 -> 融合同場會議逐字稿與筆記 -> 產會議紀錄 & SA -> 發送完成通知"""
     for item in TASK_HISTORY:
         if item["id"] == task_id:
             item["status"] = "⏳ 執行中（正在處理與生成文件...）"
             break
 
     try:
-        # 1. 僅針對本次手動上傳（或剛錄製完成）的音檔進行轉錄，完全不掃描其他歷史資料夾
         if target_audio_paths:
             for audio_p in target_audio_paths:
                 transcribe_audio_file(audio_p)
 
-        # 2. 讀取該專案與該日期底下的所有逐字稿與所有同事上傳的筆記，自動合併為同一次會議
         transcript_text, notes_text = collect_project_daily_inputs(project_code, date_str)
         if not transcript_text and not notes_text:
             raise ValueError(f"找不到 {project_code}/{date_str} 的逐字稿或筆記內容。")
 
-        # 3. 融合產出會議紀錄並同步工程師待辦至 Google Sheets（內建防重複寫入）
         project_cfg = get_project_config(project_code)
         structured_data = analyze_meeting_content(project_cfg, transcript_text, notes_text)
         export_meeting_from_template(project_code, project_cfg, structured_data, date_str)
         push_tasks_to_google_sheets(project_cfg, structured_data)
 
-        # 4. 若勾選產出 SA（或筆記中有寫 #SA），執行 Step 4
-        if generate_sa or ("#SA" in notes_text.upper()):
+        run_sa = generate_sa or ("#SA" in notes_text.upper())
+        if run_sa:
             run_daily_sa_generation(date_str)
 
         for item in TASK_HISTORY:
@@ -226,6 +225,15 @@ def execute_full_pipeline(
                 item["finished_at"] = datetime.datetime.now().strftime("%H:%M:%S")
                 break
 
+        # 發送桌面通知與 LINE 通知
+        notify_pipeline_result(
+            project_code=project_code,
+            date_str=date_str,
+            task_count=len(structured_data.engineer_tasks),
+            sa_generated=run_sa,
+            success=True,
+        )
+
     except Exception as e:
         for item in TASK_HISTORY:
             if item["id"] == task_id:
@@ -233,7 +241,12 @@ def execute_full_pipeline(
                 item["finished_at"] = datetime.datetime.now().strftime("%H:%M:%S")
                 break
 
-
+        notify_pipeline_result(
+            project_code=project_code,
+            date_str=date_str,
+            success=False,
+            error_msg=str(e),
+        )
 def save_uploaded_files(files: List[UploadFile], target_dir: Path) -> List[str]:
     """批次儲存多選上傳的檔案至指定資料夾，回傳實際儲存的檔案路徑清單"""
     saved_paths = []
@@ -340,7 +353,17 @@ def build_recent_meetings_html(max_meetings: int = 3) -> str:
         """)
 
     return "\n".join(blocks_html)
-
+    
+@app.post("/line/webhook")
+async def line_webhook_capture(request: Request):
+    body = await request.json()
+    for event in body.get("events", []):
+        user_id = event.get("source", {}).get("userId")
+        event_type = event.get("type")
+        msg_text = event.get("message", {}).get("text", "")
+        if user_id:
+            print(f"\n🔔 [捕獲 LINE 互動] 類型：{event_type} ｜ 訊息：{msg_text} ｜ User ID：{user_id}\n")
+    return {"status": "ok"}
 
 @app.get("/", response_class=HTMLResponse)
 async def index():

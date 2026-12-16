@@ -6,13 +6,15 @@ import datetime
 from pathlib import Path
 from dotenv import load_dotenv
 from llm_provider import transcribe_audio_unified
+# [20261216] 新增原因：改由 storage_config 動態讀取 NAS/本機逐字稿路徑，並於轉錄成功後自動將音檔上雲 Google Drive 與清理本機檔
+from storage_config import BASE_DIR, get_recordings_dir, get_transcripts_dir
+from gdrive_storage import offload_audio_to_gdrive
 
 load_dotenv()
 
-BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECTS_CONFIG_PATH = BASE_DIR / "config" / "projects.json"
-WATCH_DIR = Path(os.getenv("DEFAULT_SAVE_DIR", str(BASE_DIR / "recordings" / "cloud_gemini")))
-TRANSCRIPT_BASE_DIR = BASE_DIR / "transcripts"
+WATCH_DIR = get_recordings_dir()
+TRANSCRIPT_BASE_DIR = get_transcripts_dir()
 
 WATCH_DIR.mkdir(parents=True, exist_ok=True)
 TRANSCRIPT_BASE_DIR.mkdir(parents=True, exist_ok=True)
@@ -54,33 +56,38 @@ def wait_until_file_ready(filepath: str, timeout: int = 60) -> bool:
 
 
 def get_target_transcript_dir(audio_path: Path) -> Path:
-    """鏡像音檔的 '專案名稱/YYYYMMDD' 路徑結構建立逐字稿輸出資料夾"""
+    """鏡像音檔的 '專案名稱/YYYYMMDD' 路徑結構建立逐字稿輸出資料夾
+    [20261216] 修正原因：動態呼叫 get_transcripts_dir() / get_recordings_dir()，使網頁切換 NAS 路徑後無須重啟即刻生效
+    """
     parent_name = audio_path.parent.name
     grandparent_name = audio_path.parent.parent.name
-    watch_root_name = WATCH_DIR.resolve().name
+    watch_root_name = get_recordings_dir().name
+    transcript_base = get_transcripts_dir()
 
     if len(parent_name) == 8 and parent_name.isdigit():
         date_folder = parent_name
         if grandparent_name and grandparent_name != watch_root_name:
-            target_dir = TRANSCRIPT_BASE_DIR / grandparent_name / date_folder
+            target_dir = transcript_base / grandparent_name / date_folder
         else:
-            target_dir = TRANSCRIPT_BASE_DIR / "DEFAULT" / date_folder
+            target_dir = transcript_base / "DEFAULT" / date_folder
     else:
         date_folder = datetime.datetime.now().strftime("%Y%m%d")
-        target_dir = TRANSCRIPT_BASE_DIR / "DEFAULT" / date_folder
+        target_dir = transcript_base / "DEFAULT" / date_folder
 
     target_dir.mkdir(parents=True, exist_ok=True)
     return target_dir
 
 
-def transcribe_audio_file(audio_path: str) -> str:
-    """呼叫統一轉接器 (Gemini 或 OpenAI) 進行逐字稿轉錄，並存入對應 專案/日期 資料夾"""
+def transcribe_audio_file(audio_path: str, provider: str = None) -> str:
+    """呼叫統一轉接器 (Gemini 或 OpenAI) 進行逐字稿轉錄，並存入對應 專案/日期 資料夾
+    [20261216] 修正原因：新增 provider 參數，讓網頁端切換 AI 供應商時轉錄步驟也能同步套用
+    """
     audio_file_obj = Path(audio_path).resolve()
     target_dir = get_target_transcript_dir(audio_file_obj)
     output_txt_path = target_dir / f"{audio_file_obj.stem}.txt"
 
     project_code = target_dir.parent.name
-    provider = get_project_provider(project_code)
+    active_provider = provider or get_project_provider(project_code)
 
     if output_txt_path.exists():
         print(f"[略過] 逐字稿已存在：{project_code}/{target_dir.name}/{output_txt_path.name}")
@@ -92,9 +99,14 @@ def transcribe_audio_file(audio_path: str) -> str:
         return ""
 
     try:
-        transcript_text = transcribe_audio_unified(audio_path, TRANSCRIBE_PROMPT, provider=provider)
+        transcript_text = transcribe_audio_unified(audio_path, TRANSCRIBE_PROMPT, provider=active_provider)
+        if not transcript_text or not transcript_text.strip():
+            raise RuntimeError("AI 回傳空白逐字稿，為保護資料已中止寫入與上雲刪除")
         output_txt_path.write_text(transcript_text, encoding="utf-8")
         print(f"✅ [轉錄完成] 已儲存至：{output_txt_path}")
+
+        # [20261216] 新增原因：確認逐字稿已成功寫入本機/NAS 後，若已啟用 Google Drive 則上傳音檔並於驗證成功後刪除本機檔
+        offload_audio_to_gdrive(audio_file_obj, project_code, target_dir.name)
         return str(output_txt_path)
 
     except Exception as e:
@@ -104,13 +116,16 @@ def transcribe_audio_file(audio_path: str) -> str:
 
 def batch_transcribe_all():
     """單次批次模式：遞迴掃描所有專案與日期子資料夾內尚未轉錄的音檔"""
+    watch_dir = get_recordings_dir()
+    transcript_dir = get_transcripts_dir()
     print("=== 多專案批次逐字稿轉錄開始 ===")
-    print(f"• 掃描根目錄：{WATCH_DIR.resolve()}")
-    print(f"• 輸出根目錄：{TRANSCRIPT_BASE_DIR.resolve()}\n")
+    print(f"• 掃描根目錄：{watch_dir}")
+    print(f"• 輸出根目錄：{transcript_dir}\n")
 
     audio_files = []
-    for ext in ("*.wav", "*.mp3", "*.m4a"):
-        audio_files.extend(WATCH_DIR.rglob(ext))
+    # [20261216] 修正原因：補上 .webm 與 .ogg，避免瀏覽器錄音與外部上傳的格式在批次掃描時被略過
+    for ext in ("*.wav", "*.mp3", "*.m4a", "*.webm", "*.ogg"):
+        audio_files.extend(watch_dir.rglob(ext))
 
     if not audio_files:
         print("資料夾內目前沒有任何音訊檔。")

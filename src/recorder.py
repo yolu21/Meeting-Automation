@@ -237,11 +237,12 @@ def _auto_run_after_meeting(proj_code: str, date_s: str, recorded_files: list):
             push_tasks_to_google_sheets(cfg, data)
 
             # 3. Step 4：若筆記中有寫 #SA，自動接續產出/更新 SA 規格書
-            run_sa = check_if_sa_requested(date_s)
+            # [20261216] 修正原因：限定只檢查與產出本次會議所屬 proj_code 的 SA，避免誤跑當天其他專案
+            run_sa = check_if_sa_requested(date_s, project_code=proj_code)
             if run_sa:
                 print("\n📐 偵測到 #SA 標記，自動接續產出 SA 規格書...")
                 from generate_sa import run_daily_sa_generation
-                run_daily_sa_generation(date_s)
+                run_daily_sa_generation(date_s, project_code=proj_code)
 
             # 4. 發送 Windows 桌面通知 ＋ LINE 好友推播通知
             notify_pipeline_result(

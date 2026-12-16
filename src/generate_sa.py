@@ -1,5 +1,7 @@
+import os
 import re
 import json
+import shutil
 import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -12,16 +14,27 @@ from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn, nsdecls
 from llm_provider import generate_structured_unified
+# [20261216] 新增原因：改由 storage_config 動態取得文件根目錄，使 SA 規格書與 sa_workspace 支援即時存至 NAS 路徑
+from storage_config import (
+    BASE_DIR,
+    get_transcripts_dir,
+    get_notes_dir,
+    get_outputs_dir,
+    get_sa_workspace_dir,
+)
 
 load_dotenv()
 
-BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECTS_CONFIG_PATH = BASE_DIR / "config" / "projects.json"
-TRANSCRIPT_BASE = BASE_DIR / "transcripts"
-NOTES_BASE = BASE_DIR / "notes"
-OUTPUT_BASE = BASE_DIR / "outputs"
-SA_WORKSPACE_BASE = BASE_DIR / "sa_workspace"
+TRANSCRIPT_BASE = None
+NOTES_BASE = None
+OUTPUT_BASE = None
+SA_WORKSPACE_BASE = None
 DEFAULT_SA_TEMPLATE = BASE_DIR / "templates" / "bpm_sa_template.docx"
+# [20261216] 修正原因：補上開箱範例範本作為備援，避免新環境缺少自訂範本時直接略過 SA 生成
+EXAMPLE_SA_TEMPLATE = BASE_DIR / "templates" / "sa_template_example.docx"
+# [20261216] 修正原因：移除寫死於 Schema 的特定客戶公司名稱，改由環境變數或專案設定提供
+DEFAULT_COMPANY_NAME = os.getenv("DEFAULT_COMPANY_NAME", "待確認").strip() or "待確認"
 
 
 # ================= 1. 定義 SA 結構化輸出資料模型 =================
@@ -62,7 +75,8 @@ class ScriptItem(BaseModel):
 
 
 class FormSASpec(BaseModel):
-    company_name: str = Field(description="公司名稱，未提及則填 '和橋實業股份有限公司'")
+    # [20261216] 修正原因：避免硬編碼特定客戶公司名稱造成跨專案或外洩風險
+    company_name: str = Field(description="公司名稱，未提及則依專案設定預設值或填 '待確認'")
     form_name: str = Field(description="表單中文名稱，例如：採購申請單")
     form_code: str = Field(description="3~4碼大寫英文表單代碼，例如：PUR、BTE")
     version: str = Field(description="本次產出的最新文件版號，初版為 'V0.1'，舊版更新則遞增如 'V0.2'")
@@ -126,7 +140,8 @@ def find_matching_workspace_file(folder: Path, form_name: str) -> Optional[Path]
     if not folder.exists():
         return None
 
-    docx_files = [f for f in folder.glob("*.docx") if not f.name.startswith("~$")]
+    # [20261216] 修正原因：排除 Word 鎖定暫存檔 (~$) 與本系統寫入中暫存檔 (.tmp_)，避免比對到尚未完成置換的暫存檔
+    docx_files = [f for f in folder.glob("*.docx") if not f.name.startswith(("~$", ".tmp_"))]
     if not docx_files:
         return None
 
@@ -175,10 +190,13 @@ def generate_or_update_form_sa(
     raw_paper_text: Optional[str],
     date_str: str,
     provider: str = None,
-    model_spec: str = None
+    model_spec: str = None,
+    default_company_name: str = None,
 ) -> FormSASpec:
     """第二步：針對單一表單產生初版 SA（結合紙本 Word）或更新既有最新版 SA"""
     formatted_date = f"{date_str[:4]}/{date_str[4:6]}/{date_str[6:8]}"
+    # [20261216] 修正原因：由專案設定或環境變數動態注入預設公司名稱，取代原本寫死的公司名
+    fallback_company = (default_company_name or DEFAULT_COMPANY_NAME).strip() or "待確認"
 
     if existing_sa_text:
         mode_instruction = f"""
@@ -216,9 +234,10 @@ def generate_or_update_form_sa(
 {mode_instruction}
 
 ### 共通技術規範：
-1. **SQL Server 型別標準：** 統一使用 `Nvarchar(50)`、`Nvarchar(200)`、`Nvarchar(MAX)`、`Int`、`Decimal(18,2)`、`Datetime`、`Bit`。
-2. **排除固定系統欄位：** `m_custom_fields` 只需列出本表單專屬的業務欄位，**不要重複輸出**系統預設的 10 個欄位（`ApplicationDocNo`, `FillerID`, `FillerName`, `ApplicantDateTime`, `ApplicantID`, `ApplicantName`, `ApplicantDept`, `ApplicantDeptName`, `CompanyCode`, `CompanyName`），因為 Word 範本中已經內建這 10 個固定欄位。
-3. **嚴禁幻覺與跨表單污染：** 僅輸出屬於【{form_name}】的規格，若某項 DPS 或 JS 未在會議或舊版中提及，請勿填入其他無關表單的範例程式。
+1. **預設公司名稱：** 若會議內容與既有文件皆未提及公司名稱，請於 `company_name` 填入「{fallback_company}」。
+2. **SQL Server 型別標準：** 統一使用 `Nvarchar(50)`、`Nvarchar(200)`、`Nvarchar(MAX)`、`Int`、`Decimal(18,2)`、`Datetime`、`Bit`。
+3. **排除固定系統欄位：** `m_custom_fields` 只需列出本表單專屬的業務欄位，**不要重複輸出**系統預設的 10 個欄位（`ApplicationDocNo`, `FillerID`, `FillerName`, `ApplicantDateTime`, `ApplicantID`, `ApplicantName`, `ApplicantDept`, `ApplicantDeptName`, `CompanyCode`, `CompanyName`），因為 Word 範本中已經內建這 10 個固定欄位。
+4. **嚴禁幻覺與跨表單污染：** 僅輸出屬於【{form_name}】的規格，若某項 DPS 或 JS 未在會議或舊版中提及，請勿填入其他無關表單的範例程式。
 
 【本次手打會議筆記】：
 {notes_text if notes_text else "（無手打筆記）"}
@@ -522,44 +541,78 @@ def get_sa_template_for_project(project_cfg: dict) -> Optional[Path]:
         tpl_path = Path(tpl_rel) if Path(tpl_rel).is_absolute() else BASE_DIR / tpl_rel
         if tpl_path.exists():
             return tpl_path
-    return DEFAULT_SA_TEMPLATE if DEFAULT_SA_TEMPLATE.exists() else None
+    if DEFAULT_SA_TEMPLATE.exists():
+        return DEFAULT_SA_TEMPLATE
+    # [20261216] 修正原因：若未建立自訂 bpm_sa_template.docx，自動退回專案內建範例檔
+    return EXAMPLE_SA_TEMPLATE if EXAMPLE_SA_TEMPLATE.exists() else None
 
 
-def run_daily_sa_generation(target_date: str, provider: str = None, model_spec: str = None):
-    print(f"=== 開始執行 {target_date} BPM 表單 SA 規格書自動生成/更新 ===")
-    if not TRANSCRIPT_BASE.exists():
-        print("找不到 transcripts 資料夾。")
+def archive_existing_sa_file(file_path: Path, active_sa_dir: Path) -> Optional[Path]:
+    """[20261216] 修正原因：將舊版 SA 移至 archive/ 備份，避免直接 unlink 造成改版失敗或覆蓋時資料遺失"""
+    if not file_path or not file_path.exists():
+        return None
+    archive_dir = active_sa_dir / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    dest = archive_dir / f"{file_path.stem}_{ts}{file_path.suffix}"
+    shutil.move(str(file_path), str(dest))
+    return dest
+
+
+def run_daily_sa_generation(
+    target_date: str,
+    provider: str = None,
+    model_spec: str = None,
+    project_code: str = None,
+):
+    # [20261216] 修正原因：新增 project_code 過濾參數，避免網頁或自動錄音觸發單一專案時誤跑當天所有專案的 SA 造成重複升版
+    scope_label = f"專案 {project_code}" if project_code else "所有專案"
+    print(f"=== 開始執行 {target_date}（{scope_label}）BPM 表單 SA 規格書自動生成/更新 ===")
+    # [20261216] 修正原因：動態取得 transcripts / notes / outputs / sa_workspace 根目錄，支援 NAS 路徑即時生效
+    transcript_root = TRANSCRIPT_BASE or get_transcripts_dir()
+    notes_root = NOTES_BASE or get_notes_dir()
+    output_root = OUTPUT_BASE or get_outputs_dir()
+    sa_workspace_root = SA_WORKSPACE_BASE or get_sa_workspace_dir()
+
+    if not transcript_root.exists():
+        print(f"找不到 transcripts 資料夾：{transcript_root}")
         return
 
-    for project_dir in sorted(TRANSCRIPT_BASE.iterdir()):
-        if not project_dir.is_dir():
-            continue
+    if project_code:
+        candidate_dirs = [transcript_root / project_code] if (transcript_root / project_code).is_dir() else []
+    else:
+        candidate_dirs = [p for p in sorted(transcript_root.iterdir()) if p.is_dir()]
 
-        project_code = project_dir.name
+    for project_dir in candidate_dirs:
+        curr_project_code = project_dir.name
         daily_dir = project_dir / target_date
         if not daily_dir.exists():
             continue
 
-        project_cfg = get_project_config(project_code)
+        project_cfg = get_project_config(curr_project_code)
         sa_template_path = get_sa_template_for_project(project_cfg)
         if not sa_template_path:
-            print(f"[略過專案 {project_code}] 未設定或找不到 SA 範本檔。")
+            print(f"[略過專案 {curr_project_code}] 未設定或找不到 SA 範本檔。")
             continue
 
-        provider = project_cfg.get("llm_provider")
+        # [20261216] 修正原因：保留呼叫端明確傳入的 provider，不再被 project_cfg 無條件覆蓋
+        effective_provider = provider or project_cfg.get("llm_provider")
+        company_name_default = project_cfg.get("company_name") or DEFAULT_COMPANY_NAME
 
         transcripts = [f.read_text(encoding="utf-8") for f in sorted(daily_dir.glob("*.txt"))]
         if not transcripts:
             continue
         transcript_text = "\n\n".join(transcripts)
 
-        notes_dir = NOTES_BASE / project_code / target_date
+        notes_dir = notes_root / curr_project_code / target_date
         notes_text = ""
         if notes_dir.exists():
             notes_text = "\n\n".join([f.read_text(encoding="utf-8") for f in sorted(notes_dir.glob("*.txt"))])
 
-        print(f"\n==================== 專案：{project_code} ====================")
-        discussed_forms = detect_discussed_forms(transcript_text, notes_text, provider=provider, model_spec=model_spec)
+        print(f"\n==================== 專案：{curr_project_code} ====================")
+        discussed_forms = detect_discussed_forms(
+            transcript_text, notes_text, provider=effective_provider, model_spec=model_spec
+        )
 
         if not discussed_forms:
             print("   ℹ️ 本次會議未偵測到需要產出或修改的具體表單規格。")
@@ -567,8 +620,8 @@ def run_daily_sa_generation(target_date: str, provider: str = None, model_spec: 
 
         print(f"   📋 本次會議共偵測到 {len(discussed_forms)} 張討論表單：{discussed_forms}")
 
-        raw_paper_dir = SA_WORKSPACE_BASE / project_code / "raw_paper_forms"
-        active_sa_dir = SA_WORKSPACE_BASE / project_code / "active_sa"
+        raw_paper_dir = sa_workspace_root / curr_project_code / "raw_paper_forms"
+        active_sa_dir = sa_workspace_root / curr_project_code / "active_sa"
         raw_paper_dir.mkdir(parents=True, exist_ok=True)
         active_sa_dir.mkdir(parents=True, exist_ok=True)
 
@@ -596,20 +649,28 @@ def run_daily_sa_generation(target_date: str, provider: str = None, model_spec: 
                 existing_sa_text=existing_sa_text,
                 raw_paper_text=raw_paper_text,
                 date_str=target_date,
-                provider=provider,
-                model_spec=model_spec
+                provider=effective_provider,
+                model_spec=model_spec,
+                default_company_name=company_name_default,
             )
 
             safe_form_name = "".join([c for c in sa_spec.form_name if c.isalnum() or c in ('_', '-')]).strip() or form_name
 
-            out_file = OUTPUT_BASE / project_code / target_date / f"{target_date}_{safe_form_name}_SA_{sa_spec.version}.docx"
+            out_file = output_root / curr_project_code / target_date / f"{target_date}_{safe_form_name}_SA_{sa_spec.version}.docx"
             export_sa_docx(sa_spec, sa_template_path, out_file)
             print(f"     ✅ [當日產出完成] {out_file}")
 
-            if existing_sa_file and existing_sa_file.exists():
-                existing_sa_file.unlink()
+            # [20261216] 修正原因：先寫入暫存檔再歸檔舊版並原子置換，避免寫檔中斷導致 active_sa 基準遺失
             active_out_file = active_sa_dir / f"{safe_form_name}_SA_{sa_spec.version}.docx"
-            export_sa_docx(sa_spec, sa_template_path, active_out_file)
+            temp_active_file = active_sa_dir / f".tmp_{safe_form_name}_{datetime.datetime.now().strftime('%H%M%S%f')}.docx"
+            export_sa_docx(sa_spec, sa_template_path, temp_active_file)
+            if existing_sa_file and existing_sa_file.exists():
+                archived = archive_existing_sa_file(existing_sa_file, active_sa_dir)
+                if archived:
+                    print(f"     📦 [舊版已備份] {archived.name}")
+            if active_out_file.exists():
+                archive_existing_sa_file(active_out_file, active_sa_dir)
+            temp_active_file.replace(active_out_file)
             print(f"     🔄 [最新版基準已同步] {active_out_file}")
 
 

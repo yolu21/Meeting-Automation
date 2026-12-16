@@ -4,7 +4,11 @@
 google_credentials.json
 *credentials*.json
 *service_account*.json
+gdrive_token.json
+gdrive_client_secret.json
+*client_secret*.json
 projects.json
+config/storage.json
 
 # ================= 2. 會議資料與產出文件（保護 NDA 與公司機密） =================
 recordings/
@@ -18,6 +22,7 @@ logs/*
 *.mp3
 *.m4a
 *.ogg
+*.webm
 *.txt
 *.docx
 
@@ -36,3 +41,4 @@ __pycache__/
 Thumbs.db
 .vscode/
 cloudflared.exe
+TODO.md

@@ -62,31 +62,40 @@ def notify_pipeline_result(
     target_ids = [t.strip() for t in raw_targets.split(",") if t.strip()]
 
     if token and target_ids:
-        try:
-            # 全部都是 U 開頭的個人好友 ID 時，使用 multicast 一次群發給指定同事（省額度又快速）
-            if all(tid.startswith("U") for tid in target_ids):
-                url = "https://api.line.me/v2/bot/message/multicast"
-                payload = {
-                    "to": target_ids,
-                    "messages": [{"type": "text", "text": f"{title}\n{body}"}],
-                }
-            else:
-                url = "https://api.line.me/v2/bot/message/push"
-                payload = {
-                    "to": target_ids[0],
-                    "messages": [{"type": "text", "text": f"{title}\n{body}"}],
-                }
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        messages = [{"type": "text", "text": f"{title}\n{body}"}]
 
-            resp = requests.post(
-                url,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=8,
-            )
-            if resp.status_code != 200:
-                print(f"[LINE 推播失敗] HTTP {resp.status_code}: {resp.text}")
-        except Exception as e:
-            print(f"[LINE 推播異常] {e}")
+        # [20261216] 修正原因：拆開個人好友 ID (U 開頭走 multicast) 與群組/聊天室 ID (C/R 開頭逐筆走 push)，避免混填時只送到第一筆而靜默漏發其餘對象
+        user_ids = [tid for tid in target_ids if tid.startswith("U")]
+        other_ids = [tid for tid in target_ids if not tid.startswith("U")]
+
+        # LINE multicast 單次上限 500 人，分批送出
+        for i in range(0, len(user_ids), 500):
+            batch = user_ids[i:i + 500]
+            try:
+                resp = requests.post(
+                    "https://api.line.me/v2/bot/message/multicast",
+                    headers=headers,
+                    json={"to": batch, "messages": messages},
+                    timeout=8,
+                )
+                if resp.status_code != 200:
+                    print(f"[LINE Multicast 推播失敗] HTTP {resp.status_code}: {resp.text}")
+            except Exception as e:
+                print(f"[LINE Multicast 推播異常] {e}")
+
+        for tid in other_ids:
+            try:
+                resp = requests.post(
+                    "https://api.line.me/v2/bot/message/push",
+                    headers=headers,
+                    json={"to": tid, "messages": messages},
+                    timeout=8,
+                )
+                if resp.status_code != 200:
+                    print(f"[LINE Push 推播失敗 ({tid})] HTTP {resp.status_code}: {resp.text}")
+            except Exception as e:
+                print(f"[LINE Push 推播異常 ({tid})] {e}")

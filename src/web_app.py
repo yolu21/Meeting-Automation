@@ -1,8 +1,11 @@
 import os
+import re
 import sys
+import hmac
 import json
 import shutil
 import socket
+import hashlib
 import datetime
 import threading
 import time
@@ -25,9 +28,14 @@ ACTIVE_TRANSCRIBES = 0
 TRANSCRIBE_LOCK = threading.Lock()
 
 # 1. 若剛 clone 下來尚未建立 .env 或 projects.json，自動從 .example 初始化
+# [20261216] 修正原因：原本寫成 projects.example.json（多了一個 s），與實際檔案 config/project_example.json 不符，導致新環境不會自動初始化
+project_example_file = BASE_DIR / "config" / "project_example.json"
+if not project_example_file.exists():
+    project_example_file = BASE_DIR / "config" / "projects.example.json"
+
 for target, example in [
     (BASE_DIR / ".env", BASE_DIR / ".env.example"),
-    (PROJECTS_CONFIG_PATH, BASE_DIR / "config" / "projects.example.json"),
+    (PROJECTS_CONFIG_PATH, project_example_file),
 ]:
     if not target.exists() and example.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -35,6 +43,7 @@ for target, example in [
 
 load_dotenv(BASE_DIR / ".env")
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -44,6 +53,7 @@ import icalendar
 import recurring_ical_events
 
 from transcribe_audio import transcribe_audio_file
+from llm_provider import parse_model_spec
 from generate_docs import (
     collect_project_daily_inputs,
     get_project_config,
@@ -51,14 +61,39 @@ from generate_docs import (
     export_meeting_from_template,
     push_tasks_to_google_sheets,
 )
-from generate_sa import run_daily_sa_generation
+from generate_sa import (
+    run_daily_sa_generation,
+    find_matching_workspace_file,
+    archive_existing_sa_file,
+)
 from notifier import notify_pipeline_result
+# [20261216] 新增原因：串接統一儲存路徑管理（NAS \\IP\資料夾 / 本機路徑）與 Google Drive 音檔定期清理服務
+from storage_config import (
+    get_docs_root,
+    get_recordings_dir,
+    get_transcripts_dir,
+    get_notes_dir,
+    get_outputs_dir,
+    get_sa_workspace_dir,
+    get_allowed_storage_roots,
+    is_unc_path,
+    is_subpath_safe,
+    load_storage_settings,
+    save_storage_settings,
+    test_storage_root_writable,
+)
+from gdrive_storage import (
+    get_gdrive_auth_status,
+    test_gdrive_connection,
+    cleanup_expired_gdrive_audio,
+)
 
-RECORDINGS_BASE = Path(os.getenv("DEFAULT_SAVE_DIR", str(BASE_DIR / "recordings" / "cloud_gemini")))
-TRANSCRIPT_BASE = BASE_DIR / "transcripts"
-NOTES_BASE = BASE_DIR / "notes"
-OUTPUT_BASE = BASE_DIR / "outputs"
-SA_WORKSPACE_BASE = BASE_DIR / "sa_workspace"
+# [20261216] 修正原因：預設設為 None 並透過動態 helper 即時讀取 storage_config，確保網頁切換 NAS 路徑免重啟立即生效（亦保留測試覆寫相容性）
+RECORDINGS_BASE = None
+TRANSCRIPT_BASE = None
+NOTES_BASE = None
+OUTPUT_BASE = None
+SA_WORKSPACE_BASE = None
 LOGS_DIR = BASE_DIR / "logs"
 TASK_HISTORY_FILE = LOGS_DIR / "task_history.json"
 MANUAL_LOCK_FILE = BASE_DIR / ".manual_recording.lock"
@@ -67,10 +102,141 @@ LOGS_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 GOOGLE_ICS_URLS = [u.strip() for u in os.getenv("GOOGLE_ICS_URL", "").split(",") if u.strip()]
 
-app = FastAPI(title="團隊工作流程自動化平台")
+_CLEANUP_THREAD_STARTED = False
+
+
+def _rec_base() -> Path:
+    return RECORDINGS_BASE or get_recordings_dir()
+
+
+def _trans_base() -> Path:
+    return TRANSCRIPT_BASE or get_transcripts_dir()
+
+
+def _notes_base() -> Path:
+    return NOTES_BASE or get_notes_dir()
+
+
+def _out_base() -> Path:
+    return OUTPUT_BASE or get_outputs_dir()
+
+
+def _sa_base() -> Path:
+    return SA_WORKSPACE_BASE or get_sa_workspace_dir()
+
+
+def _gdrive_cleanup_loop():
+    """[20261216] 新增原因：背景排程每 24 小時自動清理 Google Drive 超過保留天數（預設 90 天）的雲端音檔"""
+    time.sleep(30)
+    while True:
+        try:
+            settings = load_storage_settings()
+            if settings.get("gdrive_enabled") and settings.get("gdrive_folder_id"):
+                result = cleanup_expired_gdrive_audio()
+                append_system_log(f"[Google Drive 定期清理] {result.get('message', '')}")
+        except Exception as ex:
+            append_system_log(f"[Google Drive 定期清理異常] {ex}")
+        time.sleep(86400)
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    global _CLEANUP_THREAD_STARTED
+    if not _CLEANUP_THREAD_STARTED:
+        _CLEANUP_THREAD_STARTED = True
+        threading.Thread(target=_gdrive_cleanup_loop, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="團隊工作流程自動化平台", lifespan=lifespan)
 
 WEB_AUTH_USER = os.getenv("WEB_AUTH_USER", "").strip()
 WEB_AUTH_PASS = os.getenv("WEB_AUTH_PASS", "").strip()
+# [20261216] 修正原因：補上 LINE_CHANNEL_SECRET 供 /line/webhook 驗證 X-Line-Signature，防止外部偽造請求
+LINE_CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET", "").strip()
+
+# [20261216] 修正原因：定義路徑安全驗證規則與串流上傳大小/副檔名白名單，防範路徑遍歷與 OOM/任意檔上傳
+SAFE_PROJECT_CODE_RE = re.compile(r"^[A-Za-z0-9_\-\u4e00-\u9fff]+$")
+SAFE_DATE_STR_RE = re.compile(r"^\d{8}$")
+ALLOWED_NOTE_EXTS = {".txt", ".md"}
+ALLOWED_AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".ogg", ".webm"}
+ALLOWED_DOCX_EXTS = {".docx"}
+MAX_NOTE_BYTES = 10 * 1024 * 1024
+MAX_DOCX_BYTES = 30 * 1024 * 1024
+MAX_AUDIO_BYTES = int(os.getenv("MAX_AUDIO_UPLOAD_MB", "200")) * 1024 * 1024
+UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB
+
+
+def validate_date_str(date_str: str) -> str:
+    """[20261216] 修正原因：嚴格檢核日期為合法 YYYYMMDD，防止透過 date_str 進行路徑遍歷"""
+    clean = (date_str or "").strip()
+    if not SAFE_DATE_STR_RE.match(clean):
+        raise HTTPException(status_code=400, detail="無效的日期格式，請使用 8 碼 YYYYMMDD")
+    try:
+        datetime.datetime.strptime(clean, "%Y%m%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="日期不存在，請確認 YYYYMMDD 是否正確")
+    return clean
+
+
+def validate_project_code(project_code: str, allow_auto: bool = True) -> str:
+    """[20261216] 修正原因：驗證專案代碼僅含安全字元，阻擋 ../ 或斜線造成的路徑遍歷"""
+    clean = (project_code or "").strip()
+    if allow_auto and clean == "AUTO":
+        return "AUTO"
+    if not clean or ".." in clean or not SAFE_PROJECT_CODE_RE.match(clean):
+        raise HTTPException(status_code=400, detail="無效的專案代碼格式")
+    return clean
+
+
+def safe_join_under(base_dir: Path, *parts: str) -> Path:
+    """[20261216] 修正原因：確保組合後的目標路徑嚴格位於 base_dir 之下（相容本機與 Windows NAS \\\\IP\\Share 路徑），防止逃逸出工作目錄"""
+    target = base_dir.joinpath(*parts)
+    if not is_subpath_safe(base_dir, target):
+        raise HTTPException(status_code=400, detail="非法的檔案路徑")
+    return target if is_unc_path(str(base_dir)) else target.resolve()
+
+
+def sanitize_upload_filename(filename: str) -> str:
+    """[20261216] 修正原因：剝離目錄路徑並移除不安全檔名字元，防止上傳檔名夾帶路徑遍歷"""
+    base_name = Path(filename or "").name.strip()
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base_name)
+    if not safe_name or safe_name in (".", ".."):
+        raise HTTPException(status_code=400, detail="無效的上傳檔名")
+    return safe_name
+
+
+async def save_upload_file_safely(
+    upload_file: UploadFile,
+    dest_path: Path,
+    allowed_exts: set,
+    max_bytes: int,
+):
+    """[20261216] 修正原因：檢查副檔名白名單並改採 1MB 分塊串流寫入，避免大檔一次載入記憶體造成 OOM"""
+    ext = dest_path.suffix.lower()
+    if ext not in allowed_exts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支援的檔案格式 ({ext or '無副檔名'})，僅允許：{', '.join(sorted(allowed_exts))}",
+        )
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    total_bytes = 0
+    try:
+        with open(dest_path, "wb") as out_f:
+            while True:
+                chunk = await upload_file.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"檔案 {dest_path.name} 超過大小上限（{max_bytes // (1024 * 1024)} MB）",
+                    )
+                out_f.write(chunk)
+    except Exception:
+        dest_path.unlink(missing_ok=True)
+        raise
 
 @app.middleware("http")
 async def basic_auth_middleware(request: Request, call_next):
@@ -198,7 +364,8 @@ def resolve_project_for_upload(selected_project: str, date_str: str, hint_text: 
 
     latest_proj = "DEFAULT"
     latest_mtime = 0.0
-    for base_dir in (TRANSCRIPT_BASE, RECORDINGS_BASE, OUTPUT_BASE):
+    # [20261216] 修正原因：改用動態儲存目錄 helper，使 NAS 路徑下的當日專案能正確被自動對齊
+    for base_dir in (_trans_base(), _rec_base(), _out_base()):
         if not base_dir.exists():
             continue
         for proj_dir in base_dir.iterdir():
@@ -235,10 +402,13 @@ def execute_full_pipeline(
     append_system_log(f"[{task_id}] 開始執行流水線 | 專案={project_code} | 日期={date_str} | 模型={model_spec} | 音檔數={len(target_audio_paths or [])}")
 
     try:
+        # [20261216] 修正原因：解析前端 model_spec 取得對應供應商，使語音轉錄與 SA 生成皆尊重使用者選定的 AI 供應商
+        active_provider, _ = parse_model_spec(model_spec)
+
         if target_audio_paths:
             for audio_p in target_audio_paths:
-                append_system_log(f"[{task_id}] 轉錄音檔：{Path(audio_p).name}")
-                transcribe_audio_file(audio_p)
+                append_system_log(f"[{task_id}] 轉錄音檔：{Path(audio_p).name}（供應商：{active_provider}）")
+                transcribe_audio_file(audio_p, provider=active_provider)
 
         wait_sec = 0
         while ACTIVE_TRANSCRIBES > 0 and wait_sec < 180:
@@ -261,8 +431,14 @@ def execute_full_pipeline(
 
         run_sa = generate_sa or ("#SA" in notes_text.upper())
         if run_sa:
-            append_system_log(f"[{task_id}] 開始執行 SA 規格書生成（{model_spec}）...")
-            run_daily_sa_generation(date_str, model_spec=model_spec)
+            append_system_log(f"[{task_id}] 開始執行 SA 規格書生成（專案：{project_code}｜模型：{model_spec}）...")
+            # [20261216] 修正原因：傳入 project_code 與 provider，避免誤跑當天其他專案的 SA 造成重複升版
+            run_daily_sa_generation(
+                date_str,
+                provider=active_provider,
+                model_spec=model_spec,
+                project_code=project_code,
+            )
             append_system_log(f"[{task_id}] SA 規格書產出完成")
 
         update_task_status(task_id, "已完成", finished=True)
@@ -304,7 +480,28 @@ def get_init_meta():
 
 @app.post("/line/webhook")
 async def line_webhook_capture(request: Request):
-    body = await request.json()
+    # [20261216] 修正原因：此端點跳過 Basic Auth，必須驗證 LINE X-Line-Signature (HMAC-SHA256) 與 body 大小，防止偽造事件灌爆 Log
+    raw_body = await request.body()
+    if len(raw_body) > 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Webhook payload 過大")
+
+    if not LINE_CHANNEL_SECRET:
+        append_system_log("[LINE Webhook 拒絕] 尚未在 .env 設定 LINE_CHANNEL_SECRET")
+        raise HTTPException(status_code=403, detail="Webhook 未啟用：請先於 .env 設定 LINE_CHANNEL_SECRET")
+
+    signature = request.headers.get("X-Line-Signature", "").strip()
+    expected_sig = base64.b64encode(
+        hmac.new(LINE_CHANNEL_SECRET.encode("utf-8"), raw_body, hashlib.sha256).digest()
+    ).decode("utf-8")
+    if not signature or not secrets.compare_digest(signature, expected_sig):
+        append_system_log("[LINE Webhook 拒絕] X-Line-Signature 簽章驗證失敗")
+        raise HTTPException(status_code=403, detail="Invalid LINE signature")
+
+    try:
+        body = json.loads(raw_body.decode("utf-8"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="無效的 JSON 內容")
+
     for event in body.get("events", []):
         user_id = event.get("source", {}).get("userId")
         event_type = event.get("type")
@@ -316,24 +513,31 @@ async def line_webhook_capture(request: Request):
 
 @app.post("/api/manual-lock")
 def set_manual_recording_lock(active: bool = Form(...), project_code: str = Form("AUTO"), user_label: str = Form("同事")):
+    # [20261216] 修正原因：驗證 project_code 並限制 user_label 長度避免注入異常控制字元
+    safe_proj = validate_project_code(project_code, allow_auto=True)
+    safe_user = re.sub(r"[\r\n|]+", " ", (user_label or "同事").strip())[:40] or "同事"
     if active:
-        MANUAL_LOCK_FILE.write_text(f"{user_label}|{project_code}|{datetime.datetime.now().isoformat()}", encoding="utf-8")
-        append_system_log(f"[手動錄音優先鎖啟動] 操作人：{user_label} | 專案：{project_code}（已通知背景自動錄音讓位）")
+        MANUAL_LOCK_FILE.write_text(f"{safe_user}|{safe_proj}|{datetime.datetime.now().isoformat()}", encoding="utf-8")
+        append_system_log(f"[手動錄音優先鎖啟動] 操作人：{safe_user} | 專案：{safe_proj}（已通知背景自動錄音讓位）")
     else:
         MANUAL_LOCK_FILE.unlink(missing_ok=True)
-        append_system_log(f"[手動錄音優先鎖解除] 操作人：{user_label}")
+        append_system_log(f"[手動錄音優先鎖解除] 操作人：{safe_user}")
     return {"status": "ok", "locked": active}
 
 
 @app.get("/api/session-materials")
 def get_session_materials(project_code: str, date_str: str):
-    target_proj = project_code if project_code != "AUTO" else resolve_project_for_upload("AUTO", date_str, "", skip_calendar=True)
+    # [20261216] 修正原因：驗證 project_code 與 date_str 並透過 safe_join_under 防止路徑遍歷
+    clean_proj = validate_project_code(project_code, allow_auto=True)
+    clean_date = validate_date_str(date_str)
+    target_proj = clean_proj if clean_proj != "AUTO" else resolve_project_for_upload("AUTO", clean_date, "", skip_calendar=True)
+    target_proj = validate_project_code(target_proj, allow_auto=False)
 
-    rec_dir = RECORDINGS_BASE / target_proj / date_str
-    trans_dir = TRANSCRIPT_BASE / target_proj / date_str
-    notes_dir = NOTES_BASE / target_proj / date_str
-    raw_sa_dir = SA_WORKSPACE_BASE / target_proj / "raw_paper_forms"
-    act_sa_dir = SA_WORKSPACE_BASE / target_proj / "active_sa"
+    rec_dir = safe_join_under(_rec_base(), target_proj, clean_date)
+    trans_dir = safe_join_under(_trans_base(), target_proj, clean_date)
+    notes_dir = safe_join_under(_notes_base(), target_proj, clean_date)
+    raw_sa_dir = safe_join_under(_sa_base(), target_proj, "raw_paper_forms")
+    act_sa_dir = safe_join_under(_sa_base(), target_proj, "active_sa")
 
     recordings = sorted([f.name for f in rec_dir.iterdir() if f.is_file()]) if rec_dir.exists() else []
     transcripts = sorted([f.name for f in trans_dir.iterdir() if f.is_file()]) if trans_dir.exists() else []
@@ -346,7 +550,7 @@ def get_session_materials(project_code: str, date_str: str):
 
     return {
         "resolved_project": target_proj,
-        "date_str": date_str,
+        "date_str": clean_date,
         "recordings": recordings,
         "transcripts": transcripts,
         "note_files": note_files,
@@ -364,8 +568,14 @@ def save_collab_note(
     note_content: str = Form(...),
     mode: str = Form("overwrite"),
 ):
-    target_proj = resolve_project_for_upload(project_code, date_str, note_content)
-    notes_dir = NOTES_BASE / target_proj / date_str
+    # [20261216] 修正原因：驗證 project_code 與 date_str 防止透過表單參數寫入工作目錄外之任意檔案
+    clean_proj = validate_project_code(project_code, allow_auto=True)
+    clean_date = validate_date_str(date_str)
+    target_proj = validate_project_code(
+        resolve_project_for_upload(clean_proj, clean_date, note_content),
+        allow_auto=False,
+    )
+    notes_dir = safe_join_under(_notes_base(), target_proj, clean_date)
     notes_dir.mkdir(parents=True, exist_ok=True)
     shared_note_path = notes_dir / "shared_collab_notes.txt"
 
@@ -383,7 +593,7 @@ def save_collab_note(
         new_full = f"{existing}\n\n{block}".strip() if existing else block
         shared_note_path.write_text(new_full, encoding="utf-8")
 
-    append_system_log(f"[線上共編筆記儲存] 專案={target_proj} | 日期={date_str} | 編輯者={clean_author} | 模式={mode}")
+    append_system_log(f"[線上共編筆記儲存] 專案={target_proj} | 日期={clean_date} | 編輯者={clean_author} | 模式={mode}")
     return {
         "status": "ok",
         "resolved_project": target_proj,
@@ -398,22 +608,29 @@ def rerun_existing_pipeline(
     generate_sa: bool = Form(False),
     model_spec: str = Form("gemini:gemini-3.8-flash")
 ):
-    target_proj = resolve_project_for_upload(project_code, date_str, "")
+    # [20261216] 修正原因：驗證 project_code 與 date_str 防止非法路徑進入流水線
+    clean_proj = validate_project_code(project_code, allow_auto=True)
+    clean_date = validate_date_str(date_str)
+    target_proj = validate_project_code(
+        resolve_project_for_upload(clean_proj, clean_date, ""),
+        allow_auto=False,
+    )
     task_id = datetime.datetime.now().strftime("%H%M%S")
     TASK_HISTORY.insert(0, {
         "id": task_id,
         "project": target_proj,
-        "date": date_str,
+        "date": clean_date,
+        # [20261217] 新增原因：記錄任務建立日期，供網頁狀態區僅篩選顯示今日任務與今日日誌
+        "created_date": datetime.datetime.now().strftime("%Y%m%d"),
         "status": "排隊中（一鍵重新融合產出）",
         "created_at": datetime.datetime.now().strftime("%H:%M:%S"),
         "finished_at": "-",
-        
     })
     save_task_history(TASK_HISTORY)
 
     threading.Thread(
         target=execute_full_pipeline,
-        args=(task_id, target_proj, date_str, generate_sa, [], model_spec),
+        args=(task_id, target_proj, clean_date, generate_sa, [], model_spec),
         daemon=True,
     ).start()
     
@@ -433,16 +650,23 @@ async def process_submission(
     active_sa_file: UploadFile = File(default=None),
     model_spec: str = Form("gemini:gemini-3.8-flash"),
 ):
+    # [20261216] 修正原因：嚴格驗證 project_code 與 date_str 並使用安全路徑組合與串流上傳限制
+    clean_proj = validate_project_code(project_code, allow_auto=True)
+    clean_date = validate_date_str(date_str)
+
     uploaded_filenames = " ".join([f.filename for f in (note_files + audio_files + raw_form_files) if f and f.filename])
     hint_text = f"{uploaded_filenames} {note_text}"
-    resolved_project = resolve_project_for_upload(project_code, date_str, hint_text)
+    resolved_project = validate_project_code(
+        resolve_project_for_upload(clean_proj, clean_date, hint_text),
+        allow_auto=False,
+    )
 
     saved_items = []
     saved_audio_paths = []
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
     if note_text.strip():
-        notes_dir = NOTES_BASE / resolved_project / date_str
+        notes_dir = safe_join_under(_notes_base(), resolved_project, clean_date)
         notes_dir.mkdir(parents=True, exist_ok=True)
         shared_note_path = notes_dir / "shared_collab_notes.txt"
         existing = shared_note_path.read_text(encoding="utf-8").strip() if shared_note_path.exists() else ""
@@ -452,37 +676,45 @@ async def process_submission(
 
     for nf in note_files:
         if nf and nf.filename:
-            notes_dir = NOTES_BASE / resolved_project / date_str
-            notes_dir.mkdir(parents=True, exist_ok=True)
-            n_path = notes_dir / f"{ts}_{Path(nf.filename).name}"
-            n_path.write_bytes(await nf.read())
-            saved_items.append(f"筆記檔 ({nf.filename})")
+            clean_name = sanitize_upload_filename(nf.filename)
+            notes_dir = safe_join_under(_notes_base(), resolved_project, clean_date)
+            n_path = safe_join_under(notes_dir, f"{ts}_{clean_name}")
+            await save_upload_file_safely(nf, n_path, ALLOWED_NOTE_EXTS, MAX_NOTE_BYTES)
+            saved_items.append(f"筆記檔 ({clean_name})")
 
     for af in audio_files:
         if af and af.filename:
-            rec_dir = RECORDINGS_BASE / resolved_project / date_str
-            rec_dir.mkdir(parents=True, exist_ok=True)
-            a_path = rec_dir / f"{ts}_{Path(af.filename).name}"
-            a_path.write_bytes(await af.read())
+            clean_name = sanitize_upload_filename(af.filename)
+            rec_dir = safe_join_under(_rec_base(), resolved_project, clean_date)
+            a_path = safe_join_under(rec_dir, f"{ts}_{clean_name}")
+            await save_upload_file_safely(af, a_path, ALLOWED_AUDIO_EXTS, MAX_AUDIO_BYTES)
             saved_audio_paths.append(str(a_path))
-            saved_items.append(f"錄音檔 ({af.filename})")
+            saved_items.append(f"錄音檔 ({clean_name})")
 
     for rf in raw_form_files:
         if rf and rf.filename:
-            raw_dir = SA_WORKSPACE_BASE / resolved_project / "raw_paper_forms"
-            raw_dir.mkdir(parents=True, exist_ok=True)
-            r_path = raw_dir / Path(rf.filename).name
-            r_path.write_bytes(await rf.read())
-            saved_items.append(f"紙本表單 ({rf.filename})")
+            clean_name = sanitize_upload_filename(rf.filename)
+            raw_dir = safe_join_under(_sa_base(), resolved_project, "raw_paper_forms")
+            r_path = safe_join_under(raw_dir, clean_name)
+            await save_upload_file_safely(rf, r_path, ALLOWED_DOCX_EXTS, MAX_DOCX_BYTES)
+            saved_items.append(f"紙本表單 ({clean_name})")
 
     if active_sa_file and active_sa_file.filename:
-        act_dir = SA_WORKSPACE_BASE / resolved_project / "active_sa"
-        act_dir.mkdir(parents=True, exist_ok=True)
-        for old_f in act_dir.glob("*.docx"):
-            old_f.unlink()
-        s_path = act_dir / Path(active_sa_file.filename).name
-        s_path.write_bytes(await active_sa_file.read())
-        saved_items.append(f"既有SA ({active_sa_file.filename})")
+        clean_name = sanitize_upload_filename(active_sa_file.filename)
+        act_dir = safe_join_under(_sa_base(), resolved_project, "active_sa")
+        s_path = safe_join_under(act_dir, clean_name)
+        # [20261216] 修正原因：不再清空整個 active_sa 目錄（避免誤刪同專案其他表單 SA），改為先安全寫入暫存檔，僅將同名或同表單的舊版 SA 歸檔備份至 archive/
+        tmp_path = safe_join_under(act_dir, f".tmp_{ts}_{clean_name}")
+        await save_upload_file_safely(active_sa_file, tmp_path, ALLOWED_DOCX_EXTS, MAX_DOCX_BYTES)
+        form_hint = re.sub(r"(_SA.*|\.docx)$", "", clean_name, flags=re.IGNORECASE).strip()
+        if form_hint:
+            matched_old = find_matching_workspace_file(act_dir, form_hint)
+            if matched_old and matched_old.resolve() != tmp_path.resolve() and matched_old.resolve() != s_path.resolve():
+                archive_existing_sa_file(matched_old, act_dir)
+        if s_path.exists():
+            archive_existing_sa_file(s_path, act_dir)
+        tmp_path.replace(s_path)
+        saved_items.append(f"既有SA ({clean_name})")
 
     if not saved_items:
         raise HTTPException(status_code=400, detail="請至少輸入筆記或上傳一個檔案再送出")
@@ -492,7 +724,9 @@ async def process_submission(
         TASK_HISTORY.insert(0, {
             "id": task_id,
             "project": resolved_project,
-            "date": date_str,
+            "date": clean_date,
+            # [20261217] 新增原因：記錄任務建立日期，供網頁狀態區僅篩選顯示今日任務
+            "created_date": datetime.datetime.now().strftime("%Y%m%d"),
             "status": f"排隊中（已收：{', '.join(saved_items)}）",
             "created_at": datetime.datetime.now().strftime("%H:%M:%S"),
             "finished_at": "-",
@@ -501,76 +735,175 @@ async def process_submission(
 
         threading.Thread(
             target=execute_full_pipeline,
-            args=(task_id, resolved_project, date_str, generate_sa, saved_audio_paths, model_spec),
+            args=(task_id, resolved_project, clean_date, generate_sa, saved_audio_paths, model_spec),
             daemon=True,
         ).start()
     else:
         # 15 分鐘自動備份分段：先背景轉成逐字稿存檔，等整場錄音結束按停止後再統一融合產文件
-        append_system_log(f"[{task_id}] 收到自動分段備份（{', '.join(saved_items)}），已背景進行逐字稿預處理")
-        def transcribe_only(paths):
-         global ACTIVE_TRANSCRIBES
-         with TRANSCRIBE_LOCK:
-             ACTIVE_TRANSCRIBES += 1
-         try:
-             for ap in paths:
-                 transcribe_audio_file(ap)
-         except Exception as ex:
-             append_system_log(f"[分段轉錄異常] {ex}")
-         finally:
-             with TRANSCRIBE_LOCK:
-                 ACTIVE_TRANSCRIBES = max(0, ACTIVE_TRANSCRIBES - 1)
-        threading.Thread(target=transcribe_only, args=(saved_audio_paths,), daemon=True).start()
+        # [20261216] 修正原因：分段預處理轉錄一併套用前端所選 model_spec 的供應商
+        active_provider, _ = parse_model_spec(model_spec)
+        append_system_log(f"[{task_id}] 收到自動分段備份（{', '.join(saved_items)}），已背景進行逐字稿預處理（供應商：{active_provider}）")
+        def transcribe_only(paths, prov):
+            global ACTIVE_TRANSCRIBES
+            with TRANSCRIBE_LOCK:
+                ACTIVE_TRANSCRIBES += 1
+            try:
+                for ap in paths:
+                    transcribe_audio_file(ap, provider=prov)
+            except Exception as ex:
+                append_system_log(f"[分段轉錄異常] {ex}")
+            finally:
+                with TRANSCRIBE_LOCK:
+                    ACTIVE_TRANSCRIBES = max(0, ACTIVE_TRANSCRIBES - 1)
+        threading.Thread(target=transcribe_only, args=(saved_audio_paths, active_provider), daemon=True).start()
 
     return {"status": "started", "task_id": task_id, "resolved_project": resolved_project, "saved_items": saved_items}
 
 
 @app.get("/api/status")
 def get_status():
-    today_s = datetime.datetime.now().strftime("%Y%m%d")
+    # [20261217] 修正原因：網頁任務清單與系統 Log 皆嚴格僅回傳「今日」資料，避免跨日後殘留昨日任務或舊日誌
+    now_dt = datetime.datetime.now()
+    today_s = now_dt.strftime("%Y%m%d")
+    today_prefix = f"[{now_dt.strftime('%Y-%m-%d')}"
     log_path = LOGS_DIR / f"web_app_{today_s}.log"
     recent_logs = ""
     if log_path.exists():
-        lines = log_path.read_text(encoding="utf-8").splitlines()
+        lines = [
+            ln for ln in log_path.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and (ln.startswith(today_prefix) or not ln.startswith("[20"))
+        ]
         recent_logs = "\n".join(lines[-35:])
 
+    today_tasks = [
+        t for t in TASK_HISTORY
+        if (t.get("created_date") or t.get("date")) == today_s
+    ][:12]
+
     return {
+        "today": today_s,
         "manual_locked": MANUAL_LOCK_FILE.exists(),
-        "tasks": TASK_HISTORY[:12],
+        "tasks": today_tasks,
         "recent_logs": recent_logs,
     }
 
 
+@app.get("/api/storage-config")
+def api_get_storage_config():
+    """[20261216] 新增原因：回傳目前生效的 NAS/本機文件路徑與 Google Drive 音檔設定供網頁顯示與修改"""
+    settings = load_storage_settings()
+    effective_root = get_docs_root()
+    return {
+        "docs_root": settings.get("docs_root", ""),
+        "effective_docs_root": str(effective_root),
+        "is_nas": is_unc_path(str(effective_root)),
+        "allowed_roots": get_allowed_storage_roots(),
+        "recordings_dir": str(_rec_base()),
+        "gdrive_enabled": settings.get("gdrive_enabled", False),
+        "gdrive_folder_id": settings.get("gdrive_folder_id", ""),
+        "gdrive_retention_days": settings.get("gdrive_retention_days", 90),
+        "delete_local_audio_after_upload": settings.get("delete_local_audio_after_upload", True),
+        "gdrive_auth": get_gdrive_auth_status(),
+        "updated_at": settings.get("updated_at", ""),
+    }
+
+
+@app.post("/api/storage-test")
+def api_test_storage_root(docs_root: str = Form("")):
+    r"""[20261216] 新增原因：在正式切換路徑前先實測 NAS (\\IP\資料夾) 或本機路徑連線與寫入權限"""
+    ok, msg, resolved = test_storage_root_writable(docs_root)
+    return {"ok": ok, "message": msg, "resolved_path": str(resolved) if resolved else ""}
+
+
+@app.post("/api/storage-config")
+def api_save_storage_config(
+    docs_root: str = Form(""),
+    gdrive_enabled: bool = Form(False),
+    gdrive_folder_id: str = Form(""),
+    gdrive_retention_days: int = Form(90),
+    delete_local_audio_after_upload: bool = Form(True),
+):
+    """[20261216] 新增原因：讓使用者於網頁設定 NAS/本機文件路徑與 Google Drive 音檔上雲策略並即時套用"""
+    try:
+        saved = save_storage_settings(
+            docs_root=docs_root,
+            gdrive_enabled=gdrive_enabled,
+            gdrive_folder_id=gdrive_folder_id,
+            gdrive_retention_days=gdrive_retention_days,
+            delete_local_audio_after_upload=delete_local_audio_after_upload,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    effective_root = str(get_docs_root())
+    append_system_log(
+        f"[儲存設定更新] 文件路徑={effective_root} | GoogleDrive上雲={saved['gdrive_enabled']} | "
+        f"保留天數={saved['gdrive_retention_days']}天 | 上傳後刪本機={saved['delete_local_audio_after_upload']}"
+    )
+    return {"status": "ok", "settings": saved, "effective_docs_root": effective_root}
+
+
+@app.post("/api/gdrive/test")
+def api_test_gdrive(gdrive_folder_id: str = Form("")):
+    """[20261216] 新增原因：提供網頁端測試 Google Drive 憑證與目標資料夾寫入權限"""
+    ok, msg = test_gdrive_connection(folder_id=gdrive_folder_id)
+    return {"ok": ok, "message": msg}
+
+
+@app.post("/api/gdrive/cleanup")
+def api_trigger_gdrive_cleanup(retention_days: int = Form(None)):
+    """[20261216] 新增原因：提供網頁端手動立即觸發清理超過保留天數的 Google Drive 音檔"""
+    try:
+        result = cleanup_expired_gdrive_audio(retention_days=retention_days)
+        append_system_log(f"[手動觸發雲端音檔清理] {result.get('message', '')}")
+        return {"status": "ok", **result}
+    except Exception as e:
+        append_system_log(f"[手動觸發雲端音檔清理失敗] {e}")
+        raise HTTPException(status_code=500, detail=f"清理失敗：{e}")
+
+
 @app.get("/api/outputs")
 def list_outputs():
-    grouped = {}
-    if OUTPUT_BASE.exists():
-        for proj_dir in sorted(OUTPUT_BASE.iterdir()):
+    # [20261217] 修正原因：依最新修改時間 (mtime_ts) 由新到舊排序專案、日期與檔案，確保最新產出的文件永遠排在最上方
+    project_entries = []
+    out_root = _out_base()
+    if out_root.exists():
+        for proj_dir in out_root.iterdir():
             if not proj_dir.is_dir():
                 continue
             dates_dict = {}
-            for date_dir in sorted(proj_dir.iterdir(), reverse=True):
+            proj_latest_ts = 0.0
+            for date_dir in sorted(proj_dir.iterdir(), key=lambda d: d.name, reverse=True):
                 if not date_dir.is_dir():
                     continue
                 files_list = []
                 for docx_file in sorted(date_dir.glob("*.docx"), key=lambda x: x.stat().st_mtime, reverse=True):
+                    mtime_ts = docx_file.stat().st_mtime
+                    if mtime_ts > proj_latest_ts:
+                        proj_latest_ts = mtime_ts
                     files_list.append({
                         "name": docx_file.name,
                         "rel_path": f"{proj_dir.name}/{date_dir.name}/{docx_file.name}",
-                        "mtime": datetime.datetime.fromtimestamp(docx_file.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+                        "mtime": datetime.datetime.fromtimestamp(mtime_ts).strftime("%Y-%m-%d %H:%M"),
+                        "mtime_ts": mtime_ts,
                     })
                 if files_list:
                     dates_dict[date_dir.name] = files_list
                     if len(dates_dict) >= 3:
                         break
             if dates_dict:
-                grouped[proj_dir.name] = dates_dict
-    return grouped
+                project_entries.append((proj_latest_ts, proj_dir.name, dates_dict))
+
+    project_entries.sort(key=lambda item: item[0], reverse=True)
+    return {proj_name: dates_dict for _, proj_name, dates_dict in project_entries}
 
 
 @app.get("/download")
 def download_file(path: str):
-    target_file = (OUTPUT_BASE / path).resolve()
-    if not str(target_file).startswith(str(OUTPUT_BASE.resolve())) or not target_file.exists():
+    # [20261216] 修正原因：改用動態 _out_base() 與 is_subpath_safe()，同時支援本機與 Windows NAS UNC 路徑並防範路徑遍歷
+    output_root = _out_base()
+    target_file = output_root / path
+    if not is_subpath_safe(output_root, target_file) or not target_file.is_file():
         raise HTTPException(status_code=404, detail="找不到指定檔案")
     return FileResponse(path=str(target_file), filename=target_file.name)
 

@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import sys
 import time
@@ -13,6 +14,8 @@ from docx.oxml.ns import qn
 import gspread
 from google.oauth2.service_account import Credentials
 from llm_provider import generate_structured_unified
+# [20261216] 新增原因：改由 storage_config 動態取得文件根目錄，支援即時切換 NAS (\\IP\資料夾) 或本機路徑
+from storage_config import BASE_DIR, get_transcripts_dir, get_notes_dir, get_outputs_dir
 
 
 load_dotenv()
@@ -21,12 +24,13 @@ CREDENTIALS_FILE = os.getenv("GOOGLE_CREDENTIALS_FILE", "google_credentials.json
 GOOGLE_SHEET_ID = os.getenv("GOOGLE_SHEET_ID", "").strip()
 DEFAULT_SHEET_TAB = os.getenv("GOOGLE_SHEET_TAB_NAME", "Tasks").strip()
 
-BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECTS_CONFIG_PATH = BASE_DIR / "config" / "projects.json"
-TRANSCRIPT_BASE = BASE_DIR / "transcripts"
-NOTES_BASE = BASE_DIR / "notes"
-OUTPUT_BASE = BASE_DIR / "outputs"
+TRANSCRIPT_BASE = None
+NOTES_BASE = None
+OUTPUT_BASE = None
 FALLBACK_MEETING_TEMPLATE = BASE_DIR / "templates" / "gen_meeting_template.docx"
+# [20261216] 修正原因：補上開箱範例範本作為最後備援，避免新環境缺少 gen_meeting_template.docx 直接拋出 FileNotFoundError
+EXAMPLE_MEETING_TEMPLATE = BASE_DIR / "templates" / "meeting_template_example.docx"
 
 
 # ================= 1. 定義結構化輸出資料模型 =================
@@ -104,8 +108,11 @@ def get_project_config(project_code: str) -> dict:
 
 def collect_project_daily_inputs(project_code: str, date_str: str):
     """讀取指定專案與日期的逐字稿分段與手打筆記"""
-    transcript_dir = TRANSCRIPT_BASE / project_code / date_str
-    notes_dir = NOTES_BASE / project_code / date_str
+    # [20261216] 修正原因：動態取得儲存根目錄（支援 NAS 路徑即時切換，並保留測試時覆寫模組常數的相容性）
+    transcript_root = TRANSCRIPT_BASE or get_transcripts_dir()
+    notes_root = NOTES_BASE or get_notes_dir()
+    transcript_dir = transcript_root / project_code / date_str
+    notes_dir = notes_root / project_code / date_str
 
     transcripts = []
     if transcript_dir.exists():
@@ -231,29 +238,71 @@ def replace_cell_placeholders(cell, replacements: dict):
             set_run_font(run, size_pt=11)
             p.alignment = original_alignment
 
-def _insert_paragraph_after(anchor_elm, doc: Document, text: str, left_indent_pt: int = 0, bold: bool = False, size_pt: int = 11):
-    p = doc.add_paragraph()
-    if left_indent_pt > 0:
-        p.paragraph_format.left_indent = Pt(left_indent_pt)
-    p.paragraph_format.space_before = Pt(3 if bold else 1)
-    p.paragraph_format.space_after = Pt(2)
+def _insert_paragraph_after(
+    anchor_elm,
+    doc: Document,
+    text: str,
+    left_indent_pt: int = 0,
+    bold: bool = False,
+    size_pt: int = 11,
+    style=None,
+):
+    # [20261217] 修正原因：支援指定段落 style（如範本的 Heading 1），讓大標自動套用 Word 階層編號與樣式
+    p = doc.add_paragraph(style=style) if style is not None else doc.add_paragraph()
+    if style is None:
+        if left_indent_pt > 0:
+            p.paragraph_format.left_indent = Pt(left_indent_pt)
+        p.paragraph_format.space_before = Pt(3 if bold else 1)
+        p.paragraph_format.space_after = Pt(2)
     run = p.add_run(text)
     set_run_font(run, size_pt=size_pt, bold=bold)
     anchor_elm.addnext(p._p)
     return p._p
 
 
+def _has_auto_numbering(paragraph) -> bool:
+    """[20261217] 新增原因：檢查範本段落或其套用的 Style（如 Heading 1）是否已啟用 Word 自動編號 (w:numPr)"""
+    if paragraph is None:
+        return False
+    pPr = paragraph._p.pPr
+    if pPr is not None and pPr.find(qn("w:numPr")) is not None:
+        return True
+    style = getattr(paragraph, "style", None)
+    visited = set()
+    while style is not None and style.style_id not in visited:
+        visited.add(style.style_id)
+        s_pPr = style.element.find(qn("w:pPr"))
+        if s_pPr is not None and s_pPr.find(qn("w:numPr")) is not None:
+            return True
+        style = getattr(style, "base_style", None)
+    return False
+
+
+def _strip_leading_cn_heading_num(title: str) -> str:
+    """[20261217] 新增原因：防呆移除 AI 可能重複帶出的中文大標編號（如 '一、'），避免與自動編號疊加"""
+    return re.sub(r"^[一二三四五六七八九十百]+[、.．]\s*", "", (title or "").strip())
+
+
 def export_meeting_from_template(project_code: str, project_cfg: dict, data: MeetingOutput, date_str: str) -> Path:
     configured_tpl = Path(project_cfg.get("meeting_template", str(FALLBACK_MEETING_TEMPLATE)))
     if not configured_tpl.is_absolute():
         configured_tpl = BASE_DIR / configured_tpl
-    template_to_use = configured_tpl if configured_tpl.exists() else FALLBACK_MEETING_TEMPLATE
+    if configured_tpl.exists():
+        template_to_use = configured_tpl
+    elif FALLBACK_MEETING_TEMPLATE.exists():
+        template_to_use = FALLBACK_MEETING_TEMPLATE
+    else:
+        # [20261216] 修正原因：前兩者皆不存在時，自動退回 repo 內附的 meeting_template_example.docx
+        template_to_use = EXAMPLE_MEETING_TEMPLATE
 
     if not template_to_use.exists():
-        raise FileNotFoundError(f"找不到任何可用的會議紀錄範本（已檢查 {configured_tpl} 與 {FALLBACK_MEETING_TEMPLATE}）")
+        raise FileNotFoundError(
+            f"找不到任何可用的會議紀錄範本（已檢查 {configured_tpl}、{FALLBACK_MEETING_TEMPLATE} 與 {EXAMPLE_MEETING_TEMPLATE}）"
+        )
 
     print(f"   📄 套用範本：{template_to_use}")
-    out_dir = OUTPUT_BASE / project_code / date_str
+    # [20261216] 修正原因：動態取得輸出目錄，使會議紀錄可直接寫入 NAS 路徑
+    out_dir = (OUTPUT_BASE or get_outputs_dir()) / project_code / date_str
     out_dir.mkdir(parents=True, exist_ok=True)
 
     safe_title = "".join([c for c in data.meeting_subject if c.isalnum() or c in (' ', '_', '-')]).strip() or "會議紀錄"
@@ -284,12 +333,13 @@ def export_meeting_from_template(project_code: str, project_cfg: dict, data: Mee
     has_placeholders = ("{{" in full_doc_text and "}}" in full_doc_text)
 
     if not has_placeholders:
-        # ===== 模式 A：直接適配目前無佔位符的 gen_meeting_template.docx =====
+        # ===== 模式 A：直接適配目前無佔位符的 gen_meeting_template.docx / meeting_template_example.docx =====
         attendees_str = "、".join(data.attendees) if data.attendees else "待確認"
         paragraphs = list(doc.paragraphs)
 
-        summary_anchor = None
-        pending_anchor = None
+        summary_anchor_p = None
+        pending_anchor_p = None
+        next_meeting_p = None
 
         for p in paragraphs:
             txt = p.text.strip()
@@ -314,36 +364,72 @@ def export_meeting_from_template(project_code: str, project_cfg: dict, data: Mee
             elif txt.startswith("時間："):
                 p.text = ""
                 set_run_font(p.add_run(f"時間：{data.next_meeting_time}"), size_pt=11)
-            elif "會議記錄摘要" in txt:
-                p.text = ""
-                set_run_font(p.add_run("會議記錄摘要"), size_pt=12, bold=True)
-                summary_anchor = p._p
+            elif "會議記錄摘要" in txt or "會議紀錄摘要" in txt:
+                # [20261217] 修正原因：記錄「會議記錄摘要」範例大標位置與樣式，後續直接以各討論大主題取代並移除此範例標題，避免出現兩個「一、」
+                summary_anchor_p = p
             elif "後續待確認事項" in txt:
                 p.text = ""
                 set_run_font(p.add_run("後續待確認事項"), size_pt=12, bold=True)
-                pending_anchor = p._p
+                pending_anchor_p = p
             elif "下次會議" in txt:
                 p.text = ""
                 set_run_font(p.add_run("下次會議"), size_pt=12, bold=True)
+                next_meeting_p = p
             elif txt in ("標題2", "內文(編號)", "待確認事項"):
                 # 移除範本原本的範例佔位段落
                 p._p.getparent().remove(p._p)
 
-        # 插入一、二、三階層會議記錄摘要
-        if summary_anchor is not None:
-            curr = summary_anchor
+        # [20261217] 修正原因：直接用討論大主題取代「會議記錄摘要」佔位大標，套用範本 Heading 1 自動編號，
+        # 讓第一個討論主題即為「一、」、接續為「二、...」、「後續待確認事項」為倒數第二、「下次會議」為最後一個大標
+        if summary_anchor_p is not None:
+            heading_style = summary_anchor_p.style
+            uses_auto_num = _has_auto_numbering(summary_anchor_p)
+            curr = summary_anchor_p._p
+
             for m_idx, sec in enumerate(data.sections, start=1):
-                main_cn = int_to_chinese(m_idx)
-                curr = _insert_paragraph_after(curr, doc, f"{main_cn}、{sec.main_title}", left_indent_pt=0, bold=True, size_pt=11.5)
+                clean_main_title = _strip_leading_cn_heading_num(sec.main_title)
+                if uses_auto_num:
+                    heading_text = clean_main_title
+                    curr = _insert_paragraph_after(
+                        curr, doc, heading_text, bold=True, size_pt=12, style=heading_style
+                    )
+                else:
+                    main_cn = int_to_chinese(m_idx)
+                    curr = _insert_paragraph_after(
+                        curr, doc, f"{main_cn}、{clean_main_title}", left_indent_pt=0, bold=True, size_pt=12
+                    )
+
                 for s_idx, sub in enumerate(sec.sub_sections, start=1):
                     sub_cn = int_to_chinese(s_idx)
                     curr = _insert_paragraph_after(curr, doc, f"({sub_cn}) {sub.sub_title}", left_indent_pt=12, bold=True, size_pt=11)
                     for i_idx, item_text in enumerate(sub.items, start=1):
                         curr = _insert_paragraph_after(curr, doc, f"{i_idx}. {item_text}", left_indent_pt=24, bold=False, size_pt=11)
 
+            # 移除原本不需要的「會議記錄摘要」佔位大標段落
+            summary_anchor_p._p.getparent().remove(summary_anchor_p._p)
+
+            # 若自訂範本未使用 Word 自動編號，則手動替「後續待確認事項」與「下次會議」接續補上中文大標編號
+            if not uses_auto_num:
+                next_idx = len(data.sections) + 1
+                if pending_anchor_p is not None:
+                    pending_anchor_p.text = ""
+                    set_run_font(
+                        pending_anchor_p.add_run(f"{int_to_chinese(next_idx)}、後續待確認事項"),
+                        size_pt=12,
+                        bold=True,
+                    )
+                    next_idx += 1
+                if next_meeting_p is not None:
+                    next_meeting_p.text = ""
+                    set_run_font(
+                        next_meeting_p.add_run(f"{int_to_chinese(next_idx)}、下次會議"),
+                        size_pt=12,
+                        bold=True,
+                    )
+
         # 插入後續待確認事項
-        if pending_anchor is not None:
-            curr = pending_anchor
+        if pending_anchor_p is not None:
+            curr = pending_anchor_p._p
             pendings = data.pending_items if data.pending_items else ["無額外待確認事項。"]
             for idx, item_txt in enumerate(pendings, start=1):
                 curr = _insert_paragraph_after(curr, doc, f"{idx}. {item_txt}", left_indent_pt=12, bold=False, size_pt=11)
@@ -504,12 +590,13 @@ def push_tasks_to_google_sheets(project_cfg: dict, data: MeetingOutput):
 # ================= 6. 主程式：自動巡檢當日所有專案資料夾 =================
 def run_daily_generation(target_date: str):
     print(f"=== 開始處理 {target_date} 所有專案會議紀錄 ===")
-    if not TRANSCRIPT_BASE.exists():
-        print("找不到 transcripts 資料夾。")
+    transcript_root = TRANSCRIPT_BASE or get_transcripts_dir()
+    if not transcript_root.exists():
+        print(f"找不到 transcripts 資料夾：{transcript_root}")
         return
 
     found_any = False
-    for project_dir in sorted(TRANSCRIPT_BASE.iterdir()):
+    for project_dir in sorted(transcript_root.iterdir()):
         if not project_dir.is_dir():
             continue
 
@@ -533,13 +620,20 @@ def run_daily_generation(target_date: str):
         print(f"在 transcripts/*/{target_date}/ 底下找不到任何逐字稿檔案。")
 
 
-def check_if_sa_requested(target_date: str) -> bool:
-    """檢查是否透過指令參數 '--sa' 或在當日手打筆記中包含 '#SA' 標記"""
+def check_if_sa_requested(target_date: str, project_code: str = None) -> bool:
+    """檢查是否透過指令參數 '--sa' 或在當日手打筆記中包含 '#SA' 標記
+    [20261216] 修正原因：支援依 project_code 限縮檢查範圍，避免其他專案的 #SA 誤觸發本專案 SA 生成
+    """
     if "--sa" in sys.argv:
         return True
 
-    if NOTES_BASE.exists():
-        for note_file in NOTES_BASE.rglob(f"{target_date}/*.txt"):
+    notes_root = NOTES_BASE or get_notes_dir()
+    if notes_root.exists():
+        if project_code:
+            note_files = list((notes_root / project_code / target_date).glob("*.txt")) if (notes_root / project_code / target_date).exists() else []
+        else:
+            note_files = list(notes_root.rglob(f"{target_date}/*.txt"))
+        for note_file in note_files:
             content = note_file.read_text(encoding="utf-8")
             if "#SA" in content.upper():
                 return True

@@ -83,6 +83,12 @@
                 class="block px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
                 >6. 任務進度與日誌</a
               >
+              <!-- [20261216] 新增原因：新增 NAS 文件儲存路徑與 Google Drive 音檔自動上雲/定期清理設定入口 -->
+              <a
+                href="#sec-storage"
+                class="block px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+                >7. 儲存與雲端設定</a
+              >
             </nav>
           </div>
 
@@ -631,11 +637,199 @@
               >
             </div>
           </section>
+
+          <!-- [20261216] 新增原因：提供網頁端設定 NAS (\\IP\資料夾) 或本機文件儲存路徑，以及 Google Drive 音檔上雲與 90 天定期清理管理 -->
+          <section
+            id="sec-storage"
+            class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
+          >
+            <div
+              class="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-slate-100"
+            >
+              <div class="flex items-center gap-2.5">
+                <svg
+                  class="w-5 h-5 text-blue-600"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <ellipse cx="12" cy="5" rx="9" ry="3" />
+                  <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+                  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+                </svg>
+                <h2 class="text-lg font-semibold text-slate-900">
+                  七、儲存路徑（NAS / 本機）與 Google Drive 音檔設定
+                </h2>
+              </div>
+              <span
+                id="storage_mode_badge"
+                class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200"
+                >載入中...</span
+              >
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+              <!-- 左欄：文件存放位置（NAS 或電腦路徑） -->
+              <div class="space-y-4">
+                <h3 class="text-sm font-semibold text-slate-800">
+                  文件儲存位置（逐字稿 / 筆記 / 會議紀錄 / SA）
+                </h3>
+                <div>
+                  <label class="block text-sm font-medium text-slate-700 mb-1.5"
+                    >NAS 網路路徑或本機資料夾（留空則使用程式本機目錄）</label
+                  >
+                  <input
+                    type="text"
+                    id="cfg_docs_root"
+                    placeholder="例如：\\192.168.1.50\Shared\MeetingDocs 或 D:\MeetingDocs"
+                    class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                  <p class="mt-1.5 text-xs text-slate-500 leading-relaxed">
+                    目前生效路徑：<code
+                      id="cfg_effective_root"
+                      class="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700"
+                      >-</code
+                    ><br />
+                    使用 NAS 路徑前，請確認主機 Windows 已可存取該
+                    <code class="bg-slate-100 px-1 rounded">\\IP\資料夾</code>
+                    共享目錄並具備寫入權限。
+                  </p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onclick="testStoragePath()"
+                    class="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition cursor-pointer"
+                  >
+                    測試路徑連線與寫入權限
+                  </button>
+                </div>
+                <div
+                  id="storage_test_result"
+                  class="text-xs text-slate-600"
+                ></div>
+              </div>
+
+              <!-- 右欄：Google Drive 音檔上雲與 90 天定期清理 -->
+              <div class="space-y-4">
+                <h3 class="text-sm font-semibold text-slate-800">
+                  音檔雲端歸檔（Google Drive 上傳後刪本機＋定期清理）
+                </h3>
+                <div
+                  id="gdrive_auth_info"
+                  class="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-600"
+                >
+                  憑證狀態：載入中...
+                </div>
+
+                <label
+                  class="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    id="cfg_gdrive_enabled"
+                    class="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>轉錄完成後自動將音檔上傳至 Google Drive</span>
+                </label>
+
+                <div>
+                  <label class="block text-sm font-medium text-slate-700 mb-1.5"
+                    >Google Drive 目標資料夾 ID</label
+                  >
+                  <input
+                    type="text"
+                    id="cfg_gdrive_folder_id"
+                    placeholder="貼上 Drive 資料夾網址 folders/ 後面的 ID"
+                    class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                  <div>
+                    <label
+                      class="block text-sm font-medium text-slate-700 mb-1.5"
+                      >雲端音檔保留天數（預設 90 天）</label
+                    >
+                    <input
+                      type="number"
+                      id="cfg_gdrive_retention"
+                      min="1"
+                      max="3650"
+                      value="90"
+                      class="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <label
+                    class="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer pt-5"
+                  >
+                    <input
+                      type="checkbox"
+                      id="cfg_delete_local_audio"
+                      checked
+                      class="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>確認上傳成功後刪除本機音檔</span>
+                  </label>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onclick="testGdriveConnection()"
+                    class="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition cursor-pointer"
+                  >
+                    測試 Google Drive 連線
+                  </button>
+                  <button
+                    type="button"
+                    onclick="triggerGdriveCleanup()"
+                    class="px-4 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-sm font-medium transition cursor-pointer"
+                  >
+                    立即清理過期雲端音檔
+                  </button>
+                </div>
+                <div
+                  id="gdrive_test_result"
+                  class="text-xs text-slate-600"
+                ></div>
+              </div>
+            </div>
+
+            <div
+              class="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3"
+            >
+              <p class="text-xs text-slate-500">
+                儲存設定會立即套用（免重啟服務），並每天自動執行一次雲端過期音檔清理。
+              </p>
+              <button
+                type="button"
+                onclick="saveStorageConfig()"
+                class="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition cursor-pointer"
+              >
+                儲存並套用儲存設定
+              </button>
+            </div>
+          </section>
         </div>
       </main>
     </div>
 
     <script>
+      // [20261216] 修正原因：新增 HTML 跳脫工具函式，避免檔名、專案名稱或錯誤狀態直接拼進 innerHTML 造成 XSS 風險
+      function escapeHtml(val) {
+        return String(val ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
       // ================= 0. 初始化專案清單與主機資訊 =================
       async function initPageMeta() {
         const res = await fetch("/api/init-meta");
@@ -655,6 +849,7 @@
         refreshSessionMaterials();
         refreshStatus();
         refreshOutputs();
+        loadStorageConfig();
       }
 
       // ================= 1. 瀏覽器端 WebRTC 麥克風錄音（含每 15 分鐘自動分段防呆） =================
@@ -874,11 +1069,16 @@
         const data = await res.json();
 
         const panel = document.getElementById("materials_panel");
+        // [20261216] 修正原因：將後端回傳的專案名稱、日期與檔名經 escapeHtml 跳脫後再寫入 innerHTML，防範 XSS
+        const joinEscaped = (arr) =>
+          arr.length > 0
+            ? arr.map(escapeHtml).join("、")
+            : '<span class="text-slate-400">尚無</span>';
         panel.innerHTML = `
-    <div><span class="font-medium text-slate-600">目前歸屬專案：</span><span class="text-blue-700 font-semibold">${data.resolved_project}</span>（${data.date_str}）</div>
-    <div><span class="font-medium text-slate-600">錄音檔 (${data.recordings.length})：</span>${data.recordings.join("、") || '<span class="text-slate-400">尚無</span>'}</div>
-    <div><span class="font-medium text-slate-600">逐字稿 (${data.transcripts.length})：</span>${data.transcripts.join("、") || '<span class="text-slate-400">尚無</span>'}</div>
-    <div><span class="font-medium text-slate-600">筆記檔 (${data.note_files.length})：</span>${data.note_files.join("、") || '<span class="text-slate-400">尚無</span>'}</div>
+    <div><span class="font-medium text-slate-600">目前歸屬專案：</span><span class="text-blue-700 font-semibold">${escapeHtml(data.resolved_project)}</span>（${escapeHtml(data.date_str)}）</div>
+    <div><span class="font-medium text-slate-600">錄音檔 (${data.recordings.length})：</span>${joinEscaped(data.recordings)}</div>
+    <div><span class="font-medium text-slate-600">逐字稿 (${data.transcripts.length})：</span>${joinEscaped(data.transcripts)}</div>
+    <div><span class="font-medium text-slate-600">筆記檔 (${data.note_files.length})：</span>${joinEscaped(data.note_files)}</div>
     <div><span class="font-medium text-slate-600">SA 原料：</span>紙本表單 ${data.raw_forms.length} 份 ｜ 既有 SA ${data.active_sas.length} 份</div>
   `;
 
@@ -991,18 +1191,26 @@
 
         const tbody = document.getElementById("task_tbody");
         if (data.tasks.length > 0) {
+          // [20261216] 修正原因：任務欄位（含錯誤訊息 status）改經 escapeHtml 跳脫後再渲染，避免異常字串觸發 XSS
           tbody.innerHTML = data.tasks
             .map(
               (t) =>
-                `<tr class="hover:bg-slate-50"><td class="px-4 py-2.5 font-mono text-xs">${t.id}</td><td class="px-4 py-2.5 font-semibold text-slate-800">${t.project}</td><td class="px-4 py-2.5">${t.date}</td><td class="px-4 py-2.5 text-slate-500">${t.created_at}</td><td class="px-4 py-2.5 text-slate-500">${t.finished_at}</td><td class="px-4 py-2.5">${t.status}</td></tr>`,
+                `<tr class="hover:bg-slate-50"><td class="px-4 py-2.5 font-mono text-xs">${escapeHtml(t.id)}</td><td class="px-4 py-2.5 font-semibold text-slate-800">${escapeHtml(t.project)}</td><td class="px-4 py-2.5">${escapeHtml(t.date)}</td><td class="px-4 py-2.5 text-slate-500">${escapeHtml(t.created_at)}</td><td class="px-4 py-2.5 text-slate-500">${escapeHtml(t.finished_at)}</td><td class="px-4 py-2.5">${escapeHtml(t.status)}</td></tr>`,
             )
             .join("");
+        } else {
+          // [20261217] 修正原因：跨日或今日尚無任務時主動清空舊表格，避免殘留昨日任務紀錄
+          tbody.innerHTML =
+            '<tr><td colspan="6" class="px-4 py-3 text-slate-400">今日尚無任務</td></tr>';
         }
 
         const logBox = document.getElementById("system_log_box");
-        if (data.recent_logs) {
+        // [20261217] 修正原因：今日尚無 Log 時改顯示空狀態提示，避免停留在「載入中...」或殘留昨日日誌
+        if (data.recent_logs && data.recent_logs.trim()) {
           logBox.innerText = data.recent_logs;
           logBox.scrollTop = logBox.scrollHeight;
+        } else {
+          logBox.innerText = "今日尚無執行日誌";
         }
       }
 
@@ -1010,42 +1218,218 @@
         const res = await fetch("/api/outputs");
         const grouped = await res.json();
         const area = document.getElementById("outputs_area");
-        const projKeys = Object.keys(grouped);
+
+        // [20261217] 修正原因：JS Object.keys() 會把 YYYYMMDD 純數字鍵自動改排為升冪（舊日期在上），
+        // 因此在前端明確依最新檔案時間 (mtime_ts) 與日期降冪排序，確保最新專案、最新日期與最新文件永遠置頂
+        const getLatestTs = (datesObj) => {
+          let maxTs = 0;
+          Object.values(datesObj || {}).forEach((files) => {
+            (files || []).forEach((f) => {
+              const ts = Number(f.mtime_ts || 0);
+              if (ts > maxTs) maxTs = ts;
+            });
+          });
+          return maxTs;
+        };
+
+        const projKeys = Object.keys(grouped).sort(
+          (a, b) => getLatestTs(grouped[b]) - getLatestTs(grouped[a]),
+        );
         if (projKeys.length === 0) {
           area.innerHTML = '<div class="text-slate-400">尚無產出文件</div>';
           return;
         }
+        // [20261216] 修正原因：產出清單的專案、日期、檔名與時間改經 escapeHtml 跳脫，防範惡意檔名造成 XSS
         area.innerHTML = projKeys
           .map((proj, pIdx) => {
             const datesObj = grouped[proj];
-            const dateKeys = Object.keys(datesObj);
+            const dateKeys = Object.keys(datesObj).sort((a, b) =>
+              b.localeCompare(a),
+            );
             const datesHtml = dateKeys
               .map((dKey, dIdx) => {
-                const files = datesObj[dKey];
+                const files = [...datesObj[dKey]].sort(
+                  (a, b) => Number(b.mtime_ts || 0) - Number(a.mtime_ts || 0),
+                );
                 const filesHtml = files
                   .map(
                     (f) =>
                       `<div class="flex items-center justify-between py-2.5 px-3 border-b border-dashed border-slate-200 last:border-b-0">
           <div>
-            <span class="font-medium text-slate-800">${f.name}</span>
-            <span class="ml-2 text-xs text-slate-400">(${f.mtime})</span>
+            <span class="font-medium text-slate-800">${escapeHtml(f.name)}</span>
+            <span class="ml-2 text-xs text-slate-400">(${escapeHtml(f.mtime)})</span>
           </div>
-          <a href="/download?path=${encodeURIComponent(f.rel_path)}" class="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition">下載 Word</a>
+          <a href="/download?path=${escapeHtml(encodeURIComponent(f.rel_path))}" class="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition">下載 Word</a>
         </div>`,
                   )
                   .join("");
                 return `<details ${dIdx === 0 ? "open" : ""} class="my-2.5 ml-3 border-l-2 border-blue-500 pl-4">
-        <summary class="py-1.5 font-semibold text-slate-700 cursor-pointer hover:text-blue-600">會議日期：${dKey}（${files.length} 份文件）</summary>
+        <summary class="py-1.5 font-semibold text-slate-700 cursor-pointer hover:text-blue-600">會議日期：${escapeHtml(dKey)}（${files.length} 份文件）</summary>
         <div class="mt-1">${filesHtml}</div>
       </details>`;
               })
               .join("");
             return `<details ${pIdx === 0 ? "open" : ""} class="border border-slate-200 rounded-lg bg-slate-50/50 overflow-hidden">
-      <summary class="px-4 py-3 font-semibold text-slate-800 bg-slate-100/80 cursor-pointer hover:bg-slate-100">專案：${proj}（最近 ${dateKeys.length} 場會議）</summary>
+      <summary class="px-4 py-3 font-semibold text-slate-800 bg-slate-100/80 cursor-pointer hover:bg-slate-100">專案：${escapeHtml(proj)}（最近 ${dateKeys.length} 場會議）</summary>
       <div class="p-3 bg-white">${datesHtml}</div>
     </details>`;
           })
           .join("");
+      }
+
+      // ================= 5. 儲存路徑（NAS / 本機）與 Google Drive 音檔設定 =================
+      // [20261216] 新增原因：前端讀取、測試與儲存 NAS 文件路徑及 Google Drive 音檔上雲/清理設定
+      async function loadStorageConfig() {
+        try {
+          const res = await fetch("/api/storage-config");
+          if (!res.ok) return;
+          const cfg = await res.json();
+          document.getElementById("cfg_docs_root").value = cfg.docs_root || "";
+          document.getElementById("cfg_effective_root").textContent =
+            cfg.effective_docs_root || "-";
+          document.getElementById("cfg_gdrive_enabled").checked = Boolean(
+            cfg.gdrive_enabled,
+          );
+          document.getElementById("cfg_gdrive_folder_id").value =
+            cfg.gdrive_folder_id || "";
+          document.getElementById("cfg_gdrive_retention").value =
+            cfg.gdrive_retention_days || 90;
+          document.getElementById("cfg_delete_local_audio").checked = Boolean(
+            cfg.delete_local_audio_after_upload,
+          );
+
+          const badge = document.getElementById("storage_mode_badge");
+          if (cfg.is_nas) {
+            badge.className =
+              "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200";
+            badge.textContent = "目前文件儲存：NAS 網路路徑";
+          } else {
+            badge.className =
+              "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200";
+            badge.textContent = "目前文件儲存：本機目錄";
+          }
+
+          const authInfo = document.getElementById("gdrive_auth_info");
+          const auth = cfg.gdrive_auth || {};
+          authInfo.textContent = `憑證狀態：${auth.label || "未知"}`;
+        } catch (err) {
+          console.error("載入儲存設定失敗", err);
+        }
+      }
+
+      async function testStoragePath() {
+        const resultEl = document.getElementById("storage_test_result");
+        resultEl.className = "text-xs text-slate-500";
+        resultEl.textContent = "正在測試路徑連線與寫入權限...";
+        const fd = new FormData();
+        fd.append(
+          "docs_root",
+          document.getElementById("cfg_docs_root").value.trim(),
+        );
+        const res = await fetch("/api/storage-test", {
+          method: "POST",
+          body: fd,
+        });
+        const data = await res.json();
+        resultEl.className = data.ok
+          ? "text-xs text-emerald-700 font-medium"
+          : "text-xs text-rose-600 font-medium";
+        resultEl.textContent = data.message || "測試完成";
+      }
+
+      async function testGdriveConnection() {
+        const resultEl = document.getElementById("gdrive_test_result");
+        resultEl.className = "text-xs text-slate-500";
+        resultEl.textContent = "正在測試 Google Drive 連線...";
+        const fd = new FormData();
+        fd.append(
+          "gdrive_folder_id",
+          document.getElementById("cfg_gdrive_folder_id").value.trim(),
+        );
+        const res = await fetch("/api/gdrive/test", {
+          method: "POST",
+          body: fd,
+        });
+        const data = await res.json();
+        resultEl.className = data.ok
+          ? "text-xs text-emerald-700 font-medium"
+          : "text-xs text-rose-600 font-medium";
+        resultEl.textContent = data.message || "測試完成";
+      }
+
+      async function triggerGdriveCleanup() {
+        const days =
+          document.getElementById("cfg_gdrive_retention").value.trim() || "90";
+        if (
+          !confirm(
+            `確定要立即清理 Google Drive 上超過 ${days} 天的 Flowmate 雲端音檔嗎？`,
+          )
+        ) {
+          return;
+        }
+        const resultEl = document.getElementById("gdrive_test_result");
+        resultEl.className = "text-xs text-slate-500";
+        resultEl.textContent = "正在掃描並清理過期雲端音檔...";
+        const fd = new FormData();
+        fd.append("retention_days", days);
+        const res = await fetch("/api/gdrive/cleanup", {
+          method: "POST",
+          body: fd,
+        });
+        const data = await res.json();
+        if (res.ok) {
+          resultEl.className = "text-xs text-emerald-700 font-medium";
+          resultEl.textContent = data.message || "清理完成";
+          refreshStatus();
+        } else {
+          resultEl.className = "text-xs text-rose-600 font-medium";
+          resultEl.textContent = data.detail || "清理失敗";
+        }
+      }
+
+      async function saveStorageConfig() {
+        const fd = new FormData();
+        fd.append(
+          "docs_root",
+          document.getElementById("cfg_docs_root").value.trim(),
+        );
+        fd.append(
+          "gdrive_enabled",
+          document.getElementById("cfg_gdrive_enabled").checked
+            ? "true"
+            : "false",
+        );
+        fd.append(
+          "gdrive_folder_id",
+          document.getElementById("cfg_gdrive_folder_id").value.trim(),
+        );
+        fd.append(
+          "gdrive_retention_days",
+          document.getElementById("cfg_gdrive_retention").value.trim() || "90",
+        );
+        fd.append(
+          "delete_local_audio_after_upload",
+          document.getElementById("cfg_delete_local_audio").checked
+            ? "true"
+            : "false",
+        );
+
+        const res = await fetch("/api/storage-config", {
+          method: "POST",
+          body: fd,
+        });
+        const data = await res.json();
+        if (res.ok) {
+          alert(
+            `儲存設定已套用！目前文件根目錄：${data.effective_docs_root}`,
+          );
+          loadStorageConfig();
+          refreshSessionMaterials();
+          refreshOutputs();
+          refreshStatus();
+        } else {
+          alert("儲存設定失敗：" + (data.detail || "未知錯誤"));
+        }
       }
 
       initPageMeta();

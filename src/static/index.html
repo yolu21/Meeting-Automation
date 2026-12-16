@@ -53,10 +53,11 @@
               會議與文件模組
             </p>
             <nav class="mt-2.5 space-y-1">
+              <!-- [20261217] 修正原因：將儲存與雲端設定整併至第一區，方便會議開始前一次完成條件與路徑設定 -->
               <a
                 href="#sec-context"
                 class="block px-3 py-2 rounded-lg text-sm font-medium text-blue-700 bg-blue-50/80"
-                >1. 專案與會議條件</a
+                >1. 專案條件與儲存設定</a
               >
               <a
                 href="#sec-record"
@@ -82,12 +83,6 @@
                 href="#sec-logs"
                 class="block px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
                 >6. 任務進度與日誌</a
-              >
-              <!-- [20261216] 新增原因：新增 NAS 文件儲存路徑與 Google Drive 音檔自動上雲/定期清理設定入口 -->
-              <a
-                href="#sec-storage"
-                class="block px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
-                >7. 儲存與雲端設定</a
               >
             </nav>
           </div>
@@ -144,31 +139,45 @@
             </p>
           </header>
 
-          <!-- 區塊 1：專案與會議條件 -->
+          <!-- 區塊 1：專案、會議條件與儲存設定 -->
           <section
             id="sec-context"
             class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
           >
             <div
-              class="flex items-center gap-2.5 pb-4 mb-6 border-b border-slate-100"
+              class="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-slate-100"
             >
-              <svg
-                class="w-5 h-5 text-blue-600"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <circle cx="12" cy="12" r="3" />
-                <path
-                  d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
-                />
-              </svg>
-              <h2 class="text-lg font-semibold text-slate-900">
-                一、專案與會議條件設定
-              </h2>
+              <div class="flex items-center gap-2.5">
+                <svg
+                  class="w-5 h-5 text-blue-600"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="12" cy="12" r="3" />
+                  <path
+                    d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
+                  />
+                </svg>
+                <h2 class="text-lg font-semibold text-slate-900">
+                  一、專案、會議條件與儲存設定
+                </h2>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span
+                  id="storage_mode_badge"
+                  class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200"
+                  >儲存：載入中...</span
+                >
+                <span
+                  id="gdrive_status_badge"
+                  class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200"
+                  >Drive 音檔：載入中...</span
+                >
+              </div>
             </div>
             <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
               <div class="md:col-span-4">
@@ -246,6 +255,182 @@
                 />
               </div>
             </div>
+
+            <!-- [20261217] 修正原因：將原第七區（NAS 文件路徑與 Google Drive 音檔設定）整合至第一區可折疊面板，開會前即可檢視與設定，同時不壓縮下方錄音區視窗 -->
+            <details
+              id="sec-storage"
+              class="mt-6 pt-5 border-t border-slate-100 group"
+            >
+              <summary
+                class="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none rounded-lg bg-slate-50 hover:bg-slate-100/90 border border-slate-200/80 px-4 py-3 transition"
+              >
+                <div class="flex items-center gap-2.5 text-sm font-semibold text-slate-800">
+                  <svg
+                    class="w-4 h-4 text-blue-600"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <ellipse cx="12" cy="5" rx="9" ry="3" />
+                    <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+                    <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+                  </svg>
+                  <span>儲存路徑（NAS / 本機）與 Google Drive 音檔設定</span>
+                </div>
+                <span class="text-xs font-medium text-blue-600">
+                  點擊展開 / 收合設定
+                </span>
+              </summary>
+
+              <div class="pt-5">
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                  <!-- 左欄：文件存放位置（NAS 或電腦路徑） -->
+                  <div class="space-y-4">
+                    <h3 class="text-sm font-semibold text-slate-800">
+                      文件儲存位置（逐字稿 / 筆記 / 會議紀錄 / SA）
+                    </h3>
+                    <div>
+                      <label class="block text-sm font-medium text-slate-700 mb-1.5"
+                        >NAS 網路路徑或本機資料夾（留空則使用程式本機目錄）</label
+                      >
+                      <input
+                        type="text"
+                        id="cfg_docs_root"
+                        placeholder="例如：\\192.168.1.50\Shared\MeetingDocs 或 D:\MeetingDocs"
+                        class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono text-slate-800 focus:border-blue-500 focus:outline-none"
+                      />
+                      <p class="mt-1.5 text-xs text-slate-500 leading-relaxed">
+                        目前生效路徑：<code
+                          id="cfg_effective_root"
+                          class="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700"
+                          >-</code
+                        ><br />
+                        使用 NAS 路徑前，請確認主機 Windows 已可存取該
+                        <code class="bg-slate-100 px-1 rounded">\\IP\資料夾</code>
+                        共享目錄並具備寫入權限。
+                      </p>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onclick="testStoragePath()"
+                        class="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition cursor-pointer"
+                      >
+                        測試路徑連線與寫入權限
+                      </button>
+                    </div>
+                    <div
+                      id="storage_test_result"
+                      class="text-xs text-slate-600"
+                    ></div>
+                  </div>
+
+                  <!-- 右欄：Google Drive 音檔上雲與 90 天定期清理 -->
+                  <div class="space-y-4">
+                    <h3 class="text-sm font-semibold text-slate-800">
+                      音檔雲端歸檔（Google Drive 上傳後刪本機＋定期清理）
+                    </h3>
+                    <div
+                      id="gdrive_auth_info"
+                      class="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-600"
+                    >
+                      憑證狀態：載入中...
+                    </div>
+
+                    <label
+                      class="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        id="cfg_gdrive_enabled"
+                        class="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>轉錄完成後自動將音檔上傳至 Google Drive</span>
+                    </label>
+
+                    <div>
+                      <label class="block text-sm font-medium text-slate-700 mb-1.5"
+                        >Google Drive 目標資料夾 ID</label
+                      >
+                      <input
+                        type="text"
+                        id="cfg_gdrive_folder_id"
+                        placeholder="貼上 Drive 資料夾網址 folders/ 後面的 ID"
+                        class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono text-slate-800 focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                      <div>
+                        <label
+                          class="block text-sm font-medium text-slate-700 mb-1.5"
+                          >雲端音檔保留天數（預設 90 天）</label
+                        >
+                        <input
+                          type="number"
+                          id="cfg_gdrive_retention"
+                          min="1"
+                          max="3650"
+                          value="90"
+                          class="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                        />
+                      </div>
+                      <label
+                        class="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer pt-5"
+                      >
+                        <input
+                          type="checkbox"
+                          id="cfg_delete_local_audio"
+                          checked
+                          class="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        <span>確認上傳成功後刪除本機音檔</span>
+                      </label>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onclick="testGdriveConnection()"
+                        class="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition cursor-pointer"
+                      >
+                        測試 Google Drive 連線
+                      </button>
+                      <button
+                        type="button"
+                        onclick="triggerGdriveCleanup()"
+                        class="px-4 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-sm font-medium transition cursor-pointer"
+                      >
+                        立即清理過期雲端音檔
+                      </button>
+                    </div>
+                    <div
+                      id="gdrive_test_result"
+                      class="text-xs text-slate-600"
+                    ></div>
+                  </div>
+                </div>
+
+                <div
+                  class="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <p class="text-xs text-slate-500">
+                    儲存設定會立即套用（免重啟服務），並每天自動執行一次雲端過期音檔清理。
+                  </p>
+                  <button
+                    type="button"
+                    onclick="saveStorageConfig()"
+                    class="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition cursor-pointer"
+                  >
+                    儲存並套用儲存設定
+                  </button>
+                </div>
+              </div>
+            </details>
           </section>
 
           <!-- 區塊 2：本機瀏覽器即時錄音 -->
@@ -635,184 +820,6 @@
               >
 載入中...</pre
               >
-            </div>
-          </section>
-
-          <!-- [20261216] 新增原因：提供網頁端設定 NAS (\\IP\資料夾) 或本機文件儲存路徑，以及 Google Drive 音檔上雲與 90 天定期清理管理 -->
-          <section
-            id="sec-storage"
-            class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
-          >
-            <div
-              class="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-slate-100"
-            >
-              <div class="flex items-center gap-2.5">
-                <svg
-                  class="w-5 h-5 text-blue-600"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <ellipse cx="12" cy="5" rx="9" ry="3" />
-                  <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
-                  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
-                </svg>
-                <h2 class="text-lg font-semibold text-slate-900">
-                  七、儲存路徑（NAS / 本機）與 Google Drive 音檔設定
-                </h2>
-              </div>
-              <span
-                id="storage_mode_badge"
-                class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200"
-                >載入中...</span
-              >
-            </div>
-
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
-              <!-- 左欄：文件存放位置（NAS 或電腦路徑） -->
-              <div class="space-y-4">
-                <h3 class="text-sm font-semibold text-slate-800">
-                  文件儲存位置（逐字稿 / 筆記 / 會議紀錄 / SA）
-                </h3>
-                <div>
-                  <label class="block text-sm font-medium text-slate-700 mb-1.5"
-                    >NAS 網路路徑或本機資料夾（留空則使用程式本機目錄）</label
-                  >
-                  <input
-                    type="text"
-                    id="cfg_docs_root"
-                    placeholder="例如：\\192.168.1.50\Shared\MeetingDocs 或 D:\MeetingDocs"
-                    class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono text-slate-800 focus:border-blue-500 focus:outline-none"
-                  />
-                  <p class="mt-1.5 text-xs text-slate-500 leading-relaxed">
-                    目前生效路徑：<code
-                      id="cfg_effective_root"
-                      class="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700"
-                      >-</code
-                    ><br />
-                    使用 NAS 路徑前，請確認主機 Windows 已可存取該
-                    <code class="bg-slate-100 px-1 rounded">\\IP\資料夾</code>
-                    共享目錄並具備寫入權限。
-                  </p>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onclick="testStoragePath()"
-                    class="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition cursor-pointer"
-                  >
-                    測試路徑連線與寫入權限
-                  </button>
-                </div>
-                <div
-                  id="storage_test_result"
-                  class="text-xs text-slate-600"
-                ></div>
-              </div>
-
-              <!-- 右欄：Google Drive 音檔上雲與 90 天定期清理 -->
-              <div class="space-y-4">
-                <h3 class="text-sm font-semibold text-slate-800">
-                  音檔雲端歸檔（Google Drive 上傳後刪本機＋定期清理）
-                </h3>
-                <div
-                  id="gdrive_auth_info"
-                  class="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-600"
-                >
-                  憑證狀態：載入中...
-                </div>
-
-                <label
-                  class="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    id="cfg_gdrive_enabled"
-                    class="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>轉錄完成後自動將音檔上傳至 Google Drive</span>
-                </label>
-
-                <div>
-                  <label class="block text-sm font-medium text-slate-700 mb-1.5"
-                    >Google Drive 目標資料夾 ID</label
-                  >
-                  <input
-                    type="text"
-                    id="cfg_gdrive_folder_id"
-                    placeholder="貼上 Drive 資料夾網址 folders/ 後面的 ID"
-                    class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono text-slate-800 focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-                  <div>
-                    <label
-                      class="block text-sm font-medium text-slate-700 mb-1.5"
-                      >雲端音檔保留天數（預設 90 天）</label
-                    >
-                    <input
-                      type="number"
-                      id="cfg_gdrive_retention"
-                      min="1"
-                      max="3650"
-                      value="90"
-                      class="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
-                    />
-                  </div>
-                  <label
-                    class="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer pt-5"
-                  >
-                    <input
-                      type="checkbox"
-                      id="cfg_delete_local_audio"
-                      checked
-                      class="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                    />
-                    <span>確認上傳成功後刪除本機音檔</span>
-                  </label>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onclick="testGdriveConnection()"
-                    class="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition cursor-pointer"
-                  >
-                    測試 Google Drive 連線
-                  </button>
-                  <button
-                    type="button"
-                    onclick="triggerGdriveCleanup()"
-                    class="px-4 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-sm font-medium transition cursor-pointer"
-                  >
-                    立即清理過期雲端音檔
-                  </button>
-                </div>
-                <div
-                  id="gdrive_test_result"
-                  class="text-xs text-slate-600"
-                ></div>
-              </div>
-            </div>
-
-            <div
-              class="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3"
-            >
-              <p class="text-xs text-slate-500">
-                儲存設定會立即套用（免重啟服務），並每天自動執行一次雲端過期音檔清理。
-              </p>
-              <button
-                type="button"
-                onclick="saveStorageConfig()"
-                class="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition cursor-pointer"
-              >
-                儲存並套用儲存設定
-              </button>
             </div>
           </section>
         </div>
@@ -1302,11 +1309,25 @@
           if (cfg.is_nas) {
             badge.className =
               "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200";
-            badge.textContent = "目前文件儲存：NAS 網路路徑";
+            badge.textContent = "文件儲存：NAS 網路路徑";
           } else {
             badge.className =
               "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200";
-            badge.textContent = "目前文件儲存：本機目錄";
+            badge.textContent = "文件儲存：本機目錄";
+          }
+
+          // [20261217] 新增原因：於第一區標題列同步顯示 Google Drive 音檔上雲啟用狀態徽章，開會前一眼即可確認
+          const gdBadge = document.getElementById("gdrive_status_badge");
+          if (gdBadge) {
+            if (cfg.gdrive_enabled && cfg.gdrive_folder_id) {
+              gdBadge.className =
+                "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200";
+              gdBadge.textContent = `Drive 音檔：自動上雲（${cfg.gdrive_retention_days || 90} 天）`;
+            } else {
+              gdBadge.className =
+                "inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200";
+              gdBadge.textContent = "Drive 音檔：僅存本機";
+            }
           }
 
           const authInfo = document.getElementById("gdrive_auth_info");

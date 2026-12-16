@@ -15,7 +15,14 @@ import gspread
 from google.oauth2.service_account import Credentials
 from llm_provider import generate_structured_unified
 # [20261216] 新增原因：改由 storage_config 動態取得文件根目錄，支援即時切換 NAS (\\IP\資料夾) 或本機路徑
-from storage_config import BASE_DIR, get_transcripts_dir, get_notes_dir, get_outputs_dir
+from storage_config import (
+    BASE_DIR,
+    get_transcripts_dir,
+    get_notes_dir,
+    get_outputs_dir,
+    normalize_session_id,
+    resolve_session_dir,
+)
 
 
 load_dotenv()
@@ -106,13 +113,15 @@ def get_project_config(project_code: str) -> dict:
     return all_configs.get(project_code, default_cfg)
 
 
-def collect_project_daily_inputs(project_code: str, date_str: str):
-    """讀取指定專案與日期的逐字稿分段與手打筆記"""
+def collect_project_daily_inputs(project_code: str, date_str: str, session_id: str = ""):
+    """讀取指定專案、日期與場次 (session_id) 的逐字稿分段與手打筆記
+    [20261217] 修正原因：新增 session_id 隔離同日多場會議的逐字稿與筆記（session_id 為空時相容舊版根目錄）
+    """
     # [20261216] 修正原因：動態取得儲存根目錄（支援 NAS 路徑即時切換，並保留測試時覆寫模組常數的相容性）
     transcript_root = TRANSCRIPT_BASE or get_transcripts_dir()
     notes_root = NOTES_BASE or get_notes_dir()
-    transcript_dir = transcript_root / project_code / date_str
-    notes_dir = notes_root / project_code / date_str
+    transcript_dir = resolve_session_dir(transcript_root, project_code, date_str, session_id)
+    notes_dir = resolve_session_dir(notes_root, project_code, date_str, session_id)
 
     transcripts = []
     if transcript_dir.exists():
@@ -283,7 +292,13 @@ def _strip_leading_cn_heading_num(title: str) -> str:
     return re.sub(r"^[一二三四五六七八九十百]+[、.．]\s*", "", (title or "").strip())
 
 
-def export_meeting_from_template(project_code: str, project_cfg: dict, data: MeetingOutput, date_str: str) -> Path:
+def export_meeting_from_template(
+    project_code: str,
+    project_cfg: dict,
+    data: MeetingOutput,
+    date_str: str,
+    session_id: str = "",
+) -> Path:
     configured_tpl = Path(project_cfg.get("meeting_template", str(FALLBACK_MEETING_TEMPLATE)))
     if not configured_tpl.is_absolute():
         configured_tpl = BASE_DIR / configured_tpl
@@ -302,14 +317,17 @@ def export_meeting_from_template(project_code: str, project_cfg: dict, data: Mee
 
     print(f"   📄 套用範本：{template_to_use}")
     # [20261216] 修正原因：動態取得輸出目錄，使會議紀錄可直接寫入 NAS 路徑
-    out_dir = (OUTPUT_BASE or get_outputs_dir()) / project_code / date_str
+    # [20261217] 修正原因：改依 session_id 分層儲存並於檔名帶入場次識別，避免同日多場會議紀錄互相覆蓋刪除
+    clean_session = normalize_session_id(session_id)
+    out_dir = resolve_session_dir(OUTPUT_BASE or get_outputs_dir(), project_code, date_str, clean_session)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     safe_title = "".join([c for c in data.meeting_subject if c.isalnum() or c in (' ', '_', '-')]).strip() or "會議紀錄"
-    out_path = out_dir / f"{date_str}_{safe_title}_會議紀錄.docx"
+    file_prefix = f"{date_str}_{clean_session}" if clean_session else date_str
+    out_path = out_dir / f"{file_prefix}_{safe_title}_會議紀錄.docx"
 
-    # 自動刪除同專案、同日期底下舊版的會議紀錄，避免新舊檔案並存
-    for old_doc in out_dir.glob(f"{date_str}_*_會議紀錄.docx"):
+    # 僅清理「同一場次資料夾」底下重跑產生的舊版會議紀錄，不影響同日其他場次
+    for old_doc in out_dir.glob(f"{file_prefix}_*_會議紀錄.docx"):
         if old_doc != out_path:
             try:
                 old_doc.unlink()
@@ -605,24 +623,35 @@ def run_daily_generation(target_date: str):
         if not daily_dir.exists():
             continue
 
-        transcript_text, notes_text = collect_project_daily_inputs(project_code, target_date)
-        if not transcript_text:
-            continue
+        # [20261217] 修正原因：巡檢舊版根目錄逐字稿與當日所有場次子資料夾，確保每場會議各別產出一份獨立會議紀錄
+        session_ids = []
+        if any(daily_dir.glob("*.txt")):
+            session_ids.append("")
+        for sub_dir in sorted(daily_dir.iterdir()):
+            if sub_dir.is_dir() and not sub_dir.name.startswith(".") and any(sub_dir.glob("*.txt")):
+                session_ids.append(sub_dir.name)
 
-        found_any = True
-        print(f"\n==================== 專案：{project_code} ====================")
         project_cfg = get_project_config(project_code)
-        structured_data = analyze_meeting_content(project_cfg, transcript_text, notes_text)
-        export_meeting_from_template(project_code, project_cfg, structured_data, target_date)
-        push_tasks_to_google_sheets(project_cfg, structured_data)
+        for sid in session_ids:
+            transcript_text, notes_text = collect_project_daily_inputs(project_code, target_date, session_id=sid)
+            if not transcript_text:
+                continue
+
+            found_any = True
+            label = f"{project_code} / {sid}" if sid else project_code
+            print(f"\n==================== 專案場次：{label} ====================")
+            structured_data = analyze_meeting_content(project_cfg, transcript_text, notes_text)
+            export_meeting_from_template(project_code, project_cfg, structured_data, target_date, session_id=sid)
+            push_tasks_to_google_sheets(project_cfg, structured_data)
 
     if not found_any:
         print(f"在 transcripts/*/{target_date}/ 底下找不到任何逐字稿檔案。")
 
 
-def check_if_sa_requested(target_date: str, project_code: str = None) -> bool:
+def check_if_sa_requested(target_date: str, project_code: str = None, session_id: str = None) -> bool:
     """檢查是否透過指令參數 '--sa' 或在當日手打筆記中包含 '#SA' 標記
     [20261216] 修正原因：支援依 project_code 限縮檢查範圍，避免其他專案的 #SA 誤觸發本專案 SA 生成
+    [20261217] 修正原因：支援依 session_id 限縮至該場次筆記，避免同日早午場互相誤觸發
     """
     if "--sa" in sys.argv:
         return True
@@ -630,9 +659,14 @@ def check_if_sa_requested(target_date: str, project_code: str = None) -> bool:
     notes_root = NOTES_BASE or get_notes_dir()
     if notes_root.exists():
         if project_code:
-            note_files = list((notes_root / project_code / target_date).glob("*.txt")) if (notes_root / project_code / target_date).exists() else []
+            if session_id is not None:
+                target_notes_dir = resolve_session_dir(notes_root, project_code, target_date, session_id)
+                note_files = list(target_notes_dir.glob("*.txt")) if target_notes_dir.exists() else []
+            else:
+                daily_notes_dir = notes_root / project_code / target_date
+                note_files = list(daily_notes_dir.rglob("*.txt")) if daily_notes_dir.exists() else []
         else:
-            note_files = list(notes_root.rglob(f"{target_date}/*.txt"))
+            note_files = list(notes_root.rglob(f"{target_date}/*.txt")) + list(notes_root.rglob(f"{target_date}/*/*.txt"))
         for note_file in note_files:
             content = note_file.read_text(encoding="utf-8")
             if "#SA" in content.upper():

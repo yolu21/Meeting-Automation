@@ -186,10 +186,12 @@ def upload_audio_file(
     project_code: str,
     date_str: str,
     root_folder_id: str,
+    session_id: str = "",
 ) -> Dict:
     """
     [20261216] 新增原因：採用 Google Drive v3 Resumable 分塊續傳上傳音檔，
     並寫入 appProperties 標記供後續 90 天定期清理精準識別，上傳後驗證檔案大小一致才算成功。
+    [20261217] 修正原因：支援同日多場次 session_id 子資料夾歸檔，避免同日多場音檔混在一起
     """
     audio_path = Path(local_audio_path)
     if not audio_path.is_file():
@@ -202,18 +204,27 @@ def upload_audio_file(
     token, _ = _get_access_token()
     project_folder_id = _find_or_create_folder(token, project_code, root_folder_id)
     date_folder_id = _find_or_create_folder(token, date_str, project_folder_id)
+    target_parent_id = (
+        _find_or_create_folder(token, session_id, date_folder_id)
+        if session_id
+        else date_folder_id
+    )
 
     mime_type, _ = mimetypes.guess_type(audio_path.name)
     mime_type = mime_type or "application/octet-stream"
 
+    app_props = {
+        "flowmate_audio": "true",
+        "project_code": project_code,
+        "meeting_date": date_str,
+    }
+    if session_id:
+        app_props["session_id"] = session_id
+
     metadata = {
         "name": audio_path.name,
-        "parents": [date_folder_id],
-        "appProperties": {
-            "flowmate_audio": "true",
-            "project_code": project_code,
-            "meeting_date": date_str,
-        },
+        "parents": [target_parent_id],
+        "appProperties": app_props,
     }
 
     init_resp = requests.post(
@@ -307,10 +318,16 @@ def upload_audio_file(
     }
 
 
-def offload_audio_to_gdrive(local_audio_path: Path, project_code: str, date_str: str) -> Dict:
+def offload_audio_to_gdrive(
+    local_audio_path: Path,
+    project_code: str,
+    date_str: str,
+    session_id: str = "",
+) -> Dict:
     """
     [20261216] 新增原因：轉錄完成後將音檔自動上傳至 Google Drive，
     唯有在確認上傳成功且檔案大小一致後，才依設定安全刪除本機音檔，避免任何情況下遺失錄音。
+    [20261217] 修正原因：支援同日多場次 session_id 子資料夾上傳
     """
     settings = load_storage_settings()
     if not settings.get("gdrive_enabled") or not settings.get("gdrive_folder_id"):
@@ -328,6 +345,7 @@ def offload_audio_to_gdrive(local_audio_path: Path, project_code: str, date_str:
             project_code=project_code,
             date_str=date_str,
             root_folder_id=settings["gdrive_folder_id"],
+            session_id=session_id,
         )
         deleted_local = False
         if settings.get("delete_local_audio_after_upload", True):

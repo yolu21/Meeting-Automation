@@ -81,6 +81,9 @@ from storage_config import (
     load_storage_settings,
     save_storage_settings,
     test_storage_root_writable,
+    normalize_session_id,
+    build_session_id,
+    list_sessions_for_project_date,
 )
 from gdrive_storage import (
     get_gdrive_auth_status,
@@ -187,6 +190,22 @@ def validate_project_code(project_code: str, allow_auto: bool = True) -> str:
     if not clean or ".." in clean or not SAFE_PROJECT_CODE_RE.match(clean):
         raise HTTPException(status_code=400, detail="無效的專案代碼格式")
     return clean
+
+
+def validate_session_id(session_id: str = "") -> str:
+    """[20261217] 新增原因：驗證同日多場會議的 session_id 格式，阻擋非法字元與路徑遍歷"""
+    try:
+        return normalize_session_id(session_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def safe_join_session_dir(base_dir: Path, project_code: str, date_str: str, session_id: str = "") -> Path:
+    """[20261217] 新增原因：安全組合專案/日期(/場次)路徑，支援同日多場會議隔離"""
+    clean_sid = validate_session_id(session_id)
+    if clean_sid:
+        return safe_join_under(base_dir, project_code, date_str, clean_sid)
+    return safe_join_under(base_dir, project_code, date_str)
 
 
 def safe_join_under(base_dir: Path, *parts: str) -> Path:
@@ -397,9 +416,14 @@ def execute_full_pipeline(
     generate_sa: bool,
     target_audio_paths: List[str] = None,
     model_spec: str = "gemini:gemini-3.8-flash",
+    session_id: str = "",
 ):
+    clean_sid = validate_session_id(session_id)
+    scope_desc = f"{project_code}/{date_str}/{clean_sid}" if clean_sid else f"{project_code}/{date_str}"
     update_task_status(task_id, f"執行中（模型：{model_spec}）")
-    append_system_log(f"[{task_id}] 開始執行流水線 | 專案={project_code} | 日期={date_str} | 模型={model_spec} | 音檔數={len(target_audio_paths or [])}")
+    append_system_log(
+        f"[{task_id}] 開始執行流水線 | 專案={project_code} | 日期={date_str} | 場次={clean_sid or '預設'} | 模型={model_spec} | 音檔數={len(target_audio_paths or [])}"
+    )
 
     try:
         # [20261216] 修正原因：解析前端 model_spec 取得對應供應商，使語音轉錄與 SA 生成皆尊重使用者選定的 AI 供應商
@@ -415,15 +439,16 @@ def execute_full_pipeline(
             time.sleep(2)
             wait_sec += 2
 
-        transcript_text, notes_text = collect_project_daily_inputs(project_code, date_str)
+        # [20261217] 修正原因：依 session_id 隔離讀取逐字稿、筆記與寫出會議紀錄/SA，同日多場會議互不覆蓋
+        transcript_text, notes_text = collect_project_daily_inputs(project_code, date_str, session_id=clean_sid)
         if not transcript_text and not notes_text:
-            raise ValueError(f"找不到 {project_code}/{date_str} 的任何逐字稿或筆記內容。")
+            raise ValueError(f"找不到 {scope_desc} 的任何逐字稿或筆記內容。")
 
         project_cfg = get_project_config(project_code)
         append_system_log(f"[{task_id}] 呼叫 AI 結構化分析會議內容（{model_spec}）...")
         structured_data = analyze_meeting_content(project_cfg, transcript_text, notes_text, model_spec=model_spec)
 
-        out_doc = export_meeting_from_template(project_code, project_cfg, structured_data, date_str)
+        out_doc = export_meeting_from_template(project_code, project_cfg, structured_data, date_str, session_id=clean_sid)
         append_system_log(f"[{task_id}] 會議紀錄產出完成：{out_doc.name}")
 
         push_tasks_to_google_sheets(project_cfg, structured_data)
@@ -431,13 +456,15 @@ def execute_full_pipeline(
 
         run_sa = generate_sa or ("#SA" in notes_text.upper())
         if run_sa:
-            append_system_log(f"[{task_id}] 開始執行 SA 規格書生成（專案：{project_code}｜模型：{model_spec}）...")
+            append_system_log(f"[{task_id}] 開始執行 SA 規格書生成（範圍：{scope_desc}｜模型：{model_spec}）...")
             # [20261216] 修正原因：傳入 project_code 與 provider，避免誤跑當天其他專案的 SA 造成重複升版
+            # [20261217] 修正原因：傳入 session_id 僅處理本場次逐字稿與筆記
             run_daily_sa_generation(
                 date_str,
                 provider=active_provider,
                 model_spec=model_spec,
                 project_code=project_code,
+                session_id=clean_sid,
             )
             append_system_log(f"[{task_id}] SA 規格書產出完成")
 
@@ -446,7 +473,7 @@ def execute_full_pipeline(
 
         notify_pipeline_result(
             project_code=project_code,
-            date_str=date_str,
+            date_str=f"{date_str} ({clean_sid})" if clean_sid else date_str,
             task_count=len(structured_data.engineer_tasks),
             sa_generated=run_sa,
             success=True,
@@ -459,7 +486,7 @@ def execute_full_pipeline(
 
         notify_pipeline_result(
             project_code=project_code,
-            date_str=date_str,
+            date_str=f"{date_str} ({clean_sid})" if clean_sid else date_str,
             success=False,
             error_msg=err_str,
         )
@@ -525,17 +552,78 @@ def set_manual_recording_lock(active: bool = Form(...), project_code: str = Form
     return {"status": "ok", "locked": active}
 
 
-@app.get("/api/session-materials")
-def get_session_materials(project_code: str, date_str: str):
-    # [20261216] 修正原因：驗證 project_code 與 date_str 並透過 safe_join_under 防止路徑遍歷
+@app.get("/api/sessions")
+def api_list_sessions(project_code: str, date_str: str):
+    """[20261217] 新增原因：列出同專案當日所有會議場次（含舊版平鋪資料），供網頁下拉切換不同場次"""
     clean_proj = validate_project_code(project_code, allow_auto=True)
     clean_date = validate_date_str(date_str)
     target_proj = clean_proj if clean_proj != "AUTO" else resolve_project_for_upload("AUTO", clean_date, "", skip_calendar=True)
     target_proj = validate_project_code(target_proj, allow_auto=False)
 
-    rec_dir = safe_join_under(_rec_base(), target_proj, clean_date)
-    trans_dir = safe_join_under(_trans_base(), target_proj, clean_date)
-    notes_dir = safe_join_under(_notes_base(), target_proj, clean_date)
+    sessions = list_sessions_for_project_date(
+        target_proj,
+        clean_date,
+        recordings_root=_rec_base(),
+        transcripts_root=_trans_base(),
+        notes_root=_notes_base(),
+        outputs_root=_out_base(),
+    )
+    return {
+        "resolved_project": target_proj,
+        "date_str": clean_date,
+        "sessions": sessions,
+    }
+
+
+@app.post("/api/sessions")
+def api_create_session(
+    project_code: str = Form(...),
+    date_str: str = Form(...),
+    session_title: str = Form(""),
+):
+    """[20261217] 新增原因：於同日同專案下建立全新獨立會議場次（如 1430_下午檢討），避免與前一場會議素材混在一起"""
+    clean_proj = validate_project_code(project_code, allow_auto=True)
+    clean_date = validate_date_str(date_str)
+    target_proj = validate_project_code(
+        resolve_project_for_upload(clean_proj, clean_date, session_title),
+        allow_auto=False,
+    )
+    existing = list_sessions_for_project_date(
+        target_proj,
+        clean_date,
+        recordings_root=_rec_base(),
+        transcripts_root=_trans_base(),
+        notes_root=_notes_base(),
+        outputs_root=_out_base(),
+    )
+    existing_ids = [s["id"] for s in existing if s["id"]]
+    new_sid = validate_session_id(build_session_id(session_title, existing_ids=existing_ids))
+
+    # 預先建立該場次的筆記資料夾，讓清單刷新與多人協作能立即看見此場次
+    notes_dir = safe_join_session_dir(_notes_base(), target_proj, clean_date, new_sid)
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    append_system_log(f"[建立新會議場次] 專案={target_proj} | 日期={clean_date} | 場次={new_sid}")
+    return {
+        "status": "ok",
+        "resolved_project": target_proj,
+        "date_str": clean_date,
+        "session_id": new_sid,
+    }
+
+
+@app.get("/api/session-materials")
+def get_session_materials(project_code: str, date_str: str, session_id: str = ""):
+    # [20261216] 修正原因：驗證 project_code 與 date_str 並透過 safe_join_under 防止路徑遍歷
+    # [20261217] 修正原因：支援依 session_id 隔離讀取該場次素材，並同時回傳當日所有場次清單供前端同步下拉選單
+    clean_proj = validate_project_code(project_code, allow_auto=True)
+    clean_date = validate_date_str(date_str)
+    clean_sid = validate_session_id(session_id)
+    target_proj = clean_proj if clean_proj != "AUTO" else resolve_project_for_upload("AUTO", clean_date, "", skip_calendar=True)
+    target_proj = validate_project_code(target_proj, allow_auto=False)
+
+    rec_dir = safe_join_session_dir(_rec_base(), target_proj, clean_date, clean_sid)
+    trans_dir = safe_join_session_dir(_trans_base(), target_proj, clean_date, clean_sid)
+    notes_dir = safe_join_session_dir(_notes_base(), target_proj, clean_date, clean_sid)
     raw_sa_dir = safe_join_under(_sa_base(), target_proj, "raw_paper_forms")
     act_sa_dir = safe_join_under(_sa_base(), target_proj, "active_sa")
 
@@ -548,9 +636,20 @@ def get_session_materials(project_code: str, date_str: str):
     shared_note_path = notes_dir / "shared_collab_notes.txt"
     shared_note_content = shared_note_path.read_text(encoding="utf-8") if shared_note_path.exists() else ""
 
+    sessions = list_sessions_for_project_date(
+        target_proj,
+        clean_date,
+        recordings_root=_rec_base(),
+        transcripts_root=_trans_base(),
+        notes_root=_notes_base(),
+        outputs_root=_out_base(),
+    )
+
     return {
         "resolved_project": target_proj,
         "date_str": clean_date,
+        "session_id": clean_sid,
+        "sessions": sessions,
         "recordings": recordings,
         "transcripts": transcripts,
         "note_files": note_files,
@@ -567,15 +666,18 @@ def save_collab_note(
     author_name: str = Form("匿名同事"),
     note_content: str = Form(...),
     mode: str = Form("overwrite"),
+    session_id: str = Form(""),
 ):
     # [20261216] 修正原因：驗證 project_code 與 date_str 防止透過表單參數寫入工作目錄外之任意檔案
+    # [20261217] 修正原因：依 session_id 將共編筆記存至獨立場次資料夾，同日不同會議筆記互不覆蓋
     clean_proj = validate_project_code(project_code, allow_auto=True)
     clean_date = validate_date_str(date_str)
+    clean_sid = validate_session_id(session_id)
     target_proj = validate_project_code(
         resolve_project_for_upload(clean_proj, clean_date, note_content),
         allow_auto=False,
     )
-    notes_dir = safe_join_under(_notes_base(), target_proj, clean_date)
+    notes_dir = safe_join_session_dir(_notes_base(), target_proj, clean_date, clean_sid)
     notes_dir.mkdir(parents=True, exist_ok=True)
     shared_note_path = notes_dir / "shared_collab_notes.txt"
 
@@ -593,10 +695,13 @@ def save_collab_note(
         new_full = f"{existing}\n\n{block}".strip() if existing else block
         shared_note_path.write_text(new_full, encoding="utf-8")
 
-    append_system_log(f"[線上共編筆記儲存] 專案={target_proj} | 日期={clean_date} | 編輯者={clean_author} | 模式={mode}")
+    append_system_log(
+        f"[線上共編筆記儲存] 專案={target_proj} | 日期={clean_date} | 場次={clean_sid or '預設'} | 編輯者={clean_author} | 模式={mode}"
+    )
     return {
         "status": "ok",
         "resolved_project": target_proj,
+        "session_id": clean_sid,
         "full_text": shared_note_path.read_text(encoding="utf-8"),
     }
 
@@ -606,11 +711,14 @@ def rerun_existing_pipeline(
     project_code: str = Form(...),
     date_str: str = Form(...),
     generate_sa: bool = Form(False),
-    model_spec: str = Form("gemini:gemini-3.8-flash")
+    model_spec: str = Form("gemini:gemini-3.8-flash"),
+    session_id: str = Form(""),
 ):
     # [20261216] 修正原因：驗證 project_code 與 date_str 防止非法路徑進入流水線
+    # [20261217] 修正原因：支援指定 session_id 重新融合單一場次素材，不影響同日其他場次
     clean_proj = validate_project_code(project_code, allow_auto=True)
     clean_date = validate_date_str(date_str)
+    clean_sid = validate_session_id(session_id)
     target_proj = validate_project_code(
         resolve_project_for_upload(clean_proj, clean_date, ""),
         allow_auto=False,
@@ -620,6 +728,7 @@ def rerun_existing_pipeline(
         "id": task_id,
         "project": target_proj,
         "date": clean_date,
+        "session": clean_sid,
         # [20261217] 新增原因：記錄任務建立日期，供網頁狀態區僅篩選顯示今日任務與今日日誌
         "created_date": datetime.datetime.now().strftime("%Y%m%d"),
         "status": "排隊中（一鍵重新融合產出）",
@@ -630,11 +739,11 @@ def rerun_existing_pipeline(
 
     threading.Thread(
         target=execute_full_pipeline,
-        args=(task_id, target_proj, clean_date, generate_sa, [], model_spec),
+        args=(task_id, target_proj, clean_date, generate_sa, [], model_spec, clean_sid),
         daemon=True,
     ).start()
     
-    return {"status": "started", "task_id": task_id, "resolved_project": target_proj}
+    return {"status": "started", "task_id": task_id, "resolved_project": target_proj, "session_id": clean_sid}
 
 
 @app.post("/submit")
@@ -649,10 +758,13 @@ async def process_submission(
     raw_form_files: List[UploadFile] = File(default=[]),
     active_sa_file: UploadFile = File(default=None),
     model_spec: str = Form("gemini:gemini-3.8-flash"),
+    session_id: str = Form(""),
 ):
     # [20261216] 修正原因：嚴格驗證 project_code 與 date_str 並使用安全路徑組合與串流上傳限制
+    # [20261217] 修正原因：支援 session_id 將上傳之錄音/筆記與後續流水線嚴格隔離於該會議場次
     clean_proj = validate_project_code(project_code, allow_auto=True)
     clean_date = validate_date_str(date_str)
+    clean_sid = validate_session_id(session_id)
 
     uploaded_filenames = " ".join([f.filename for f in (note_files + audio_files + raw_form_files) if f and f.filename])
     hint_text = f"{uploaded_filenames} {note_text}"
@@ -666,7 +778,7 @@ async def process_submission(
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
     if note_text.strip():
-        notes_dir = safe_join_under(_notes_base(), resolved_project, clean_date)
+        notes_dir = safe_join_session_dir(_notes_base(), resolved_project, clean_date, clean_sid)
         notes_dir.mkdir(parents=True, exist_ok=True)
         shared_note_path = notes_dir / "shared_collab_notes.txt"
         existing = shared_note_path.read_text(encoding="utf-8").strip() if shared_note_path.exists() else ""
@@ -677,7 +789,7 @@ async def process_submission(
     for nf in note_files:
         if nf and nf.filename:
             clean_name = sanitize_upload_filename(nf.filename)
-            notes_dir = safe_join_under(_notes_base(), resolved_project, clean_date)
+            notes_dir = safe_join_session_dir(_notes_base(), resolved_project, clean_date, clean_sid)
             n_path = safe_join_under(notes_dir, f"{ts}_{clean_name}")
             await save_upload_file_safely(nf, n_path, ALLOWED_NOTE_EXTS, MAX_NOTE_BYTES)
             saved_items.append(f"筆記檔 ({clean_name})")
@@ -685,7 +797,7 @@ async def process_submission(
     for af in audio_files:
         if af and af.filename:
             clean_name = sanitize_upload_filename(af.filename)
-            rec_dir = safe_join_under(_rec_base(), resolved_project, clean_date)
+            rec_dir = safe_join_session_dir(_rec_base(), resolved_project, clean_date, clean_sid)
             a_path = safe_join_under(rec_dir, f"{ts}_{clean_name}")
             await save_upload_file_safely(af, a_path, ALLOWED_AUDIO_EXTS, MAX_AUDIO_BYTES)
             saved_audio_paths.append(str(a_path))
@@ -725,6 +837,7 @@ async def process_submission(
             "id": task_id,
             "project": resolved_project,
             "date": clean_date,
+            "session": clean_sid,
             # [20261217] 新增原因：記錄任務建立日期，供網頁狀態區僅篩選顯示今日任務
             "created_date": datetime.datetime.now().strftime("%Y%m%d"),
             "status": f"排隊中（已收：{', '.join(saved_items)}）",
@@ -735,14 +848,16 @@ async def process_submission(
 
         threading.Thread(
             target=execute_full_pipeline,
-            args=(task_id, resolved_project, clean_date, generate_sa, saved_audio_paths, model_spec),
+            args=(task_id, resolved_project, clean_date, generate_sa, saved_audio_paths, model_spec, clean_sid),
             daemon=True,
         ).start()
     else:
         # 15 分鐘自動備份分段：先背景轉成逐字稿存檔，等整場錄音結束按停止後再統一融合產文件
         # [20261216] 修正原因：分段預處理轉錄一併套用前端所選 model_spec 的供應商
         active_provider, _ = parse_model_spec(model_spec)
-        append_system_log(f"[{task_id}] 收到自動分段備份（{', '.join(saved_items)}），已背景進行逐字稿預處理（供應商：{active_provider}）")
+        append_system_log(
+            f"[{task_id}] 收到自動分段備份（場次：{clean_sid or '預設'}｜{', '.join(saved_items)}），已背景進行逐字稿預處理（供應商：{active_provider}）"
+        )
         def transcribe_only(paths, prov):
             global ACTIVE_TRANSCRIBES
             with TRANSCRIBE_LOCK:
@@ -757,7 +872,13 @@ async def process_submission(
                     ACTIVE_TRANSCRIBES = max(0, ACTIVE_TRANSCRIBES - 1)
         threading.Thread(target=transcribe_only, args=(saved_audio_paths, active_provider), daemon=True).start()
 
-    return {"status": "started", "task_id": task_id, "resolved_project": resolved_project, "saved_items": saved_items}
+    return {
+        "status": "started",
+        "task_id": task_id,
+        "resolved_project": resolved_project,
+        "session_id": clean_sid,
+        "saved_items": saved_items,
+    }
 
 
 @app.get("/api/status")
@@ -864,7 +985,7 @@ def api_trigger_gdrive_cleanup(retention_days: int = Form(None)):
 
 @app.get("/api/outputs")
 def list_outputs():
-    # [20261217] 修正原因：依最新修改時間 (mtime_ts) 由新到舊排序專案、日期與檔案，確保最新產出的文件永遠排在最上方
+    # [20261217] 修正原因：依最新修改時間 (mtime_ts) 由新到舊排序專案、日期與檔案，並同時掃描舊版平鋪與多場次子資料夾的 .docx
     project_entries = []
     out_root = _out_base()
     if out_root.exists():
@@ -877,16 +998,34 @@ def list_outputs():
                 if not date_dir.is_dir():
                     continue
                 files_list = []
-                for docx_file in sorted(date_dir.glob("*.docx"), key=lambda x: x.stat().st_mtime, reverse=True):
+                # 1. 掃描舊版直接放在 YYYYMMDD 根目錄的 .docx
+                for docx_file in date_dir.glob("*.docx"):
                     mtime_ts = docx_file.stat().st_mtime
                     if mtime_ts > proj_latest_ts:
                         proj_latest_ts = mtime_ts
                     files_list.append({
                         "name": docx_file.name,
+                        "session": "",
                         "rel_path": f"{proj_dir.name}/{date_dir.name}/{docx_file.name}",
                         "mtime": datetime.datetime.fromtimestamp(mtime_ts).strftime("%Y-%m-%d %H:%M"),
                         "mtime_ts": mtime_ts,
                     })
+                # 2. 掃描同日多場次子資料夾 YYYYMMDD/<session_id>/*.docx
+                for session_dir in date_dir.iterdir():
+                    if not session_dir.is_dir() or session_dir.name.startswith("."):
+                        continue
+                    for docx_file in session_dir.glob("*.docx"):
+                        mtime_ts = docx_file.stat().st_mtime
+                        if mtime_ts > proj_latest_ts:
+                            proj_latest_ts = mtime_ts
+                        files_list.append({
+                            "name": docx_file.name,
+                            "session": session_dir.name,
+                            "rel_path": f"{proj_dir.name}/{date_dir.name}/{session_dir.name}/{docx_file.name}",
+                            "mtime": datetime.datetime.fromtimestamp(mtime_ts).strftime("%Y-%m-%d %H:%M"),
+                            "mtime_ts": mtime_ts,
+                        })
+                files_list.sort(key=lambda x: x["mtime_ts"], reverse=True)
                 if files_list:
                     dates_dict[date_dir.name] = files_list
                     if len(dates_dict) >= 3:

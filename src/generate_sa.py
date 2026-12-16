@@ -21,6 +21,8 @@ from storage_config import (
     get_notes_dir,
     get_outputs_dir,
     get_sa_workspace_dir,
+    normalize_session_id,
+    resolve_session_dir,
 )
 
 load_dotenv()
@@ -564,9 +566,13 @@ def run_daily_sa_generation(
     provider: str = None,
     model_spec: str = None,
     project_code: str = None,
+    session_id: str = None,
 ):
     # [20261216] 修正原因：新增 project_code 過濾參數，避免網頁或自動錄音觸發單一專案時誤跑當天所有專案的 SA 造成重複升版
+    # [20261217] 修正原因：新增 session_id 支援，同日多場會議可各自獨立讀取該場次逐字稿並產出對應場次 SA
     scope_label = f"專案 {project_code}" if project_code else "所有專案"
+    if session_id:
+        scope_label += f" / 場次 {session_id}"
     print(f"=== 開始執行 {target_date}（{scope_label}）BPM 表單 SA 規格書自動生成/更新 ===")
     # [20261216] 修正原因：動態取得 transcripts / notes / outputs / sa_workspace 根目錄，支援 NAS 路徑即時生效
     transcript_root = TRANSCRIPT_BASE or get_transcripts_dir()
@@ -599,79 +605,98 @@ def run_daily_sa_generation(
         effective_provider = provider or project_cfg.get("llm_provider")
         company_name_default = project_cfg.get("company_name") or DEFAULT_COMPANY_NAME
 
-        transcripts = [f.read_text(encoding="utf-8") for f in sorted(daily_dir.glob("*.txt"))]
-        if not transcripts:
-            continue
-        transcript_text = "\n\n".join(transcripts)
+        # [20261217] 修正原因：若指定 session_id 則僅處理該場次；否則依序處理舊版根目錄與各場次子資料夾
+        if session_id is not None:
+            target_sessions = [normalize_session_id(session_id)]
+        else:
+            target_sessions = []
+            if any(daily_dir.glob("*.txt")):
+                target_sessions.append("")
+            for sub in sorted(daily_dir.iterdir()):
+                if sub.is_dir() and not sub.name.startswith(".") and any(sub.glob("*.txt")):
+                    target_sessions.append(sub.name)
 
-        notes_dir = notes_root / curr_project_code / target_date
-        notes_text = ""
-        if notes_dir.exists():
-            notes_text = "\n\n".join([f.read_text(encoding="utf-8") for f in sorted(notes_dir.glob("*.txt"))])
+        for sid in target_sessions:
+            session_transcript_dir = resolve_session_dir(transcript_root, curr_project_code, target_date, sid)
+            if not session_transcript_dir.exists():
+                continue
+            transcripts = [f.read_text(encoding="utf-8") for f in sorted(session_transcript_dir.glob("*.txt"))]
+            if not transcripts:
+                continue
+            transcript_text = "\n\n".join(transcripts)
 
-        print(f"\n==================== 專案：{curr_project_code} ====================")
-        discussed_forms = detect_discussed_forms(
-            transcript_text, notes_text, provider=effective_provider, model_spec=model_spec
-        )
+            notes_dir = resolve_session_dir(notes_root, curr_project_code, target_date, sid)
+            notes_text = ""
+            if notes_dir.exists():
+                notes_text = "\n\n".join([f.read_text(encoding="utf-8") for f in sorted(notes_dir.glob("*.txt"))])
 
-        if not discussed_forms:
-            print("   ℹ️ 本次會議未偵測到需要產出或修改的具體表單規格。")
-            continue
-
-        print(f"   📋 本次會議共偵測到 {len(discussed_forms)} 張討論表單：{discussed_forms}")
-
-        raw_paper_dir = sa_workspace_root / curr_project_code / "raw_paper_forms"
-        active_sa_dir = sa_workspace_root / curr_project_code / "active_sa"
-        raw_paper_dir.mkdir(parents=True, exist_ok=True)
-        active_sa_dir.mkdir(parents=True, exist_ok=True)
-
-        for form_name in discussed_forms:
-            print(f"\n   ▶ 正在處理表單：【{form_name}】")
-            existing_sa_file = find_matching_workspace_file(active_sa_dir, form_name)
-            raw_paper_file = find_matching_workspace_file(raw_paper_dir, form_name)
-
-            existing_sa_text = None
-            raw_paper_text = None
-
-            if existing_sa_file:
-                print(f"     • 偵測到既有最新版 SA：{existing_sa_file.name}（將執行增量改版更新）")
-                existing_sa_text = extract_docx_structured_text(existing_sa_file)
-            elif raw_paper_file:
-                print(f"     • 偵測到原始紙本 Word：{raw_paper_file.name}（將解析紙本表格建立初版 V0.1）")
-                raw_paper_text = extract_docx_structured_text(raw_paper_file)
-            else:
-                print("     • 未找到既有 SA 與紙本表單，將純依會議紀錄建立初版 V0.1")
-
-            sa_spec = generate_or_update_form_sa(
-                form_name=form_name,
-                transcript_text=transcript_text,
-                notes_text=notes_text,
-                existing_sa_text=existing_sa_text,
-                raw_paper_text=raw_paper_text,
-                date_str=target_date,
-                provider=effective_provider,
-                model_spec=model_spec,
-                default_company_name=company_name_default,
+            session_tag = f"{curr_project_code} / {sid}" if sid else curr_project_code
+            print(f"\n==================== 專案場次：{session_tag} ====================")
+            discussed_forms = detect_discussed_forms(
+                transcript_text, notes_text, provider=effective_provider, model_spec=model_spec
             )
 
-            safe_form_name = "".join([c for c in sa_spec.form_name if c.isalnum() or c in ('_', '-')]).strip() or form_name
+            if not discussed_forms:
+                print("   ℹ️ 本次會議未偵測到需要產出或修改的具體表單規格。")
+                continue
 
-            out_file = output_root / curr_project_code / target_date / f"{target_date}_{safe_form_name}_SA_{sa_spec.version}.docx"
-            export_sa_docx(sa_spec, sa_template_path, out_file)
-            print(f"     ✅ [當日產出完成] {out_file}")
+            print(f"   📋 本次會議共偵測到 {len(discussed_forms)} 張討論表單：{discussed_forms}")
 
-            # [20261216] 修正原因：先寫入暫存檔再歸檔舊版並原子置換，避免寫檔中斷導致 active_sa 基準遺失
-            active_out_file = active_sa_dir / f"{safe_form_name}_SA_{sa_spec.version}.docx"
-            temp_active_file = active_sa_dir / f".tmp_{safe_form_name}_{datetime.datetime.now().strftime('%H%M%S%f')}.docx"
-            export_sa_docx(sa_spec, sa_template_path, temp_active_file)
-            if existing_sa_file and existing_sa_file.exists():
-                archived = archive_existing_sa_file(existing_sa_file, active_sa_dir)
-                if archived:
-                    print(f"     📦 [舊版已備份] {archived.name}")
-            if active_out_file.exists():
-                archive_existing_sa_file(active_out_file, active_sa_dir)
-            temp_active_file.replace(active_out_file)
-            print(f"     🔄 [最新版基準已同步] {active_out_file}")
+            raw_paper_dir = sa_workspace_root / curr_project_code / "raw_paper_forms"
+            active_sa_dir = sa_workspace_root / curr_project_code / "active_sa"
+            raw_paper_dir.mkdir(parents=True, exist_ok=True)
+            active_sa_dir.mkdir(parents=True, exist_ok=True)
+
+            session_out_dir = resolve_session_dir(output_root, curr_project_code, target_date, sid)
+            file_prefix = f"{target_date}_{sid}" if sid else target_date
+
+            for form_name in discussed_forms:
+                print(f"\n   ▶ 正在處理表單：【{form_name}】")
+                existing_sa_file = find_matching_workspace_file(active_sa_dir, form_name)
+                raw_paper_file = find_matching_workspace_file(raw_paper_dir, form_name)
+
+                existing_sa_text = None
+                raw_paper_text = None
+
+                if existing_sa_file:
+                    print(f"     • 偵測到既有最新版 SA：{existing_sa_file.name}（將執行增量改版更新）")
+                    existing_sa_text = extract_docx_structured_text(existing_sa_file)
+                elif raw_paper_file:
+                    print(f"     • 偵測到原始紙本 Word：{raw_paper_file.name}（將解析紙本表格建立初版 V0.1）")
+                    raw_paper_text = extract_docx_structured_text(raw_paper_file)
+                else:
+                    print("     • 未找到既有 SA 與紙本表單，將純依會議紀錄建立初版 V0.1")
+
+                sa_spec = generate_or_update_form_sa(
+                    form_name=form_name,
+                    transcript_text=transcript_text,
+                    notes_text=notes_text,
+                    existing_sa_text=existing_sa_text,
+                    raw_paper_text=raw_paper_text,
+                    date_str=target_date,
+                    provider=effective_provider,
+                    model_spec=model_spec,
+                    default_company_name=company_name_default,
+                )
+
+                safe_form_name = "".join([c for c in sa_spec.form_name if c.isalnum() or c in ('_', '-')]).strip() or form_name
+
+                out_file = session_out_dir / f"{file_prefix}_{safe_form_name}_SA_{sa_spec.version}.docx"
+                export_sa_docx(sa_spec, sa_template_path, out_file)
+                print(f"     ✅ [當日產出完成] {out_file}")
+
+                # [20261216] 修正原因：先寫入暫存檔再歸檔舊版並原子置換，避免寫檔中斷導致 active_sa 基準遺失
+                active_out_file = active_sa_dir / f"{safe_form_name}_SA_{sa_spec.version}.docx"
+                temp_active_file = active_sa_dir / f".tmp_{safe_form_name}_{datetime.datetime.now().strftime('%H%M%S%f')}.docx"
+                export_sa_docx(sa_spec, sa_template_path, temp_active_file)
+                if existing_sa_file and existing_sa_file.exists():
+                    archived = archive_existing_sa_file(existing_sa_file, active_sa_dir)
+                    if archived:
+                        print(f"     📦 [舊版已備份] {archived.name}")
+                if active_out_file.exists():
+                    archive_existing_sa_file(active_out_file, active_sa_dir)
+                temp_active_file.replace(active_out_file)
+                print(f"     🔄 [最新版基準已同步] {active_out_file}")
 
 
 if __name__ == "__main__":

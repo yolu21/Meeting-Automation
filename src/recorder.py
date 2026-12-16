@@ -25,6 +25,8 @@ if str(CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(CURRENT_DIR))
 
 from notifier import notify_pipeline_result
+# [20261217] 新增原因：引入 build_session_id，讓行事曆自動錄音的每場會議擁有獨立場次資料夾，支援同日多場與連續會議切換
+from storage_config import build_session_id
 
 # 載入 .env 環境變數
 load_dotenv()
@@ -175,8 +177,19 @@ def get_current_google_meeting():
                 if str(event.get('STATUS', '')).upper() == 'CANCELLED':
                     continue
 
-                dtstart = event.get('DTSTART').dt
-                dtend = event.get('DTEND').dt
+                # [20261217] 修正原因：防呆處理缺少 DTEND（僅有 DURATION 或全天事件）的日曆項目，避免整份 .ics 讀取中斷
+                dtstart_prop = event.get('DTSTART')
+                dtend_prop = event.get('DTEND')
+                duration_prop = event.get('DURATION')
+                if not dtstart_prop:
+                    continue
+                dtstart = dtstart_prop.dt
+                if dtend_prop:
+                    dtend = dtend_prop.dt
+                elif duration_prop and isinstance(dtstart, datetime.datetime):
+                    dtend = dtstart + duration_prop.dt
+                else:
+                    continue
 
                 if isinstance(dtstart, datetime.datetime) and isinstance(dtend, datetime.datetime):
                     if dtstart.tzinfo is None:
@@ -210,9 +223,11 @@ def audio_callback(indata, frames, time_info, status):
     audio_queue.put(indata.copy())
 
 
-def _auto_run_after_meeting(proj_code: str, date_s: str, recorded_files: list):
-    """會後背景自動執行：精準轉錄本次錄音 -> 產會議紀錄 & 寫入 Google Sheets -> 視需求產出 SA -> 發送桌面與 LINE 通知"""
-    print(f"\n🚀 [會後自動流水線啟動] 專案：{proj_code} | 日期：{date_s}")
+def _auto_run_after_meeting(proj_code: str, date_s: str, recorded_files: list, session_id: str = ""):
+    """會後背景自動執行：精準轉錄本次錄音 -> 產會議紀錄 & 寫入 Google Sheets -> 視需求產出 SA -> 發送桌面與 LINE 通知
+    [20261217] 修正原因：傳遞獨立 session_id 貫穿轉錄、會議紀錄與 SA，同日多場會議互不覆蓋
+    """
+    print(f"\n🚀 [會後自動流水線啟動] 專案：{proj_code} | 日期：{date_s} | 場次：{session_id or '預設'}")
     try:
         from transcribe_audio import transcribe_audio_file
         from generate_docs import (
@@ -229,25 +244,26 @@ def _auto_run_after_meeting(proj_code: str, date_s: str, recorded_files: list):
             transcribe_audio_file(wav_path)
 
         # 2. Step 3：融合逐字稿與筆記，產出會議紀錄 Word 並同步 Google Sheets
-        t_text, n_text = collect_project_daily_inputs(proj_code, date_s)
+        t_text, n_text = collect_project_daily_inputs(proj_code, date_s, session_id=session_id)
         if t_text:
             cfg = get_project_config(proj_code)
             data = analyze_meeting_content(cfg, t_text, n_text)
-            export_meeting_from_template(proj_code, cfg, data, date_s)
+            export_meeting_from_template(proj_code, cfg, data, date_s, session_id=session_id)
             push_tasks_to_google_sheets(cfg, data)
 
             # 3. Step 4：若筆記中有寫 #SA，自動接續產出/更新 SA 規格書
             # [20261216] 修正原因：限定只檢查與產出本次會議所屬 proj_code 的 SA，避免誤跑當天其他專案
-            run_sa = check_if_sa_requested(date_s, project_code=proj_code)
+            # [20261217] 修正原因：進一步限縮至本次 session_id 場次，避免早午場互相觸發
+            run_sa = check_if_sa_requested(date_s, project_code=proj_code, session_id=session_id)
             if run_sa:
                 print("\n📐 偵測到 #SA 標記，自動接續產出 SA 規格書...")
                 from generate_sa import run_daily_sa_generation
-                run_daily_sa_generation(date_s, project_code=proj_code)
+                run_daily_sa_generation(date_s, project_code=proj_code, session_id=session_id)
 
             # 4. 發送 Windows 桌面通知 ＋ LINE 好友推播通知
             notify_pipeline_result(
                 project_code=proj_code,
-                date_str=date_s,
+                date_str=f"{date_s} ({session_id})" if session_id else date_s,
                 task_count=len(data.engineer_tasks),
                 sa_generated=run_sa,
                 success=True,
@@ -257,22 +273,28 @@ def _auto_run_after_meeting(proj_code: str, date_s: str, recorded_files: list):
         print(f"❌ [會後自動產出異常] {e}")
         notify_pipeline_result(
             project_code=proj_code,
-            date_str=date_s,
+            date_str=f"{date_s} ({session_id})" if session_id else date_s,
             success=False,
             error_msg=str(e),
         )
 
 
 def record_worker(meeting_uid, project_code, meeting_name):
-    """背景錄音執行緒（自動存入 專案代碼/YYYYMMDD 子資料夾）"""
+    """背景錄音執行緒（自動存入 專案代碼/YYYYMMDD/場次代碼 子資料夾）
+    [20261217] 修正原因：每場行事曆會議自動建立獨立場次子資料夾，並於手動優先讓位時避免觸發無效殘片流水線
+    """
     global is_recording, manual_stop_requested, last_sound_time
     part = 1
     stop_reason = "行事曆會議時間結束"
+    yielded_to_manual = False
     recorded_files = []
     set_prevent_sleep(True)
 
     today_str = datetime.datetime.now().strftime("%Y%m%d")
-    daily_save_dir = os.path.join(SAVE_DIR, project_code, today_str)
+    date_root_dir = Path(SAVE_DIR) / project_code / today_str
+    existing_sessions = [d.name for d in date_root_dir.iterdir() if d.is_dir()] if date_root_dir.exists() else []
+    session_id = build_session_id(meeting_name, existing_ids=existing_sessions)
+    daily_save_dir = str(date_root_dir / session_id)
     os.makedirs(daily_save_dir, exist_ok=True)
 
     try:
@@ -294,7 +316,7 @@ def record_worker(meeting_uid, project_code, meeting_name):
                         wf.setframerate(SAMPLE_RATE)
 
                         recorded_files.append(filename)
-                        print(f"🔴 [錄音中] {os.path.basename(filename)} (按 {EARLY_STOP_HOTKEY} 可提早結束)")
+                        print(f"🔴 [錄音中] [{session_id}] {os.path.basename(filename)} (按 {EARLY_STOP_HOTKEY} 可提早結束)")
                         start_chunk_time = time.time()
 
                         while is_recording and not manual_stop_requested and (time.time() - start_chunk_time < CHUNK_MINUTES * 60):
@@ -306,6 +328,7 @@ def record_worker(meeting_uid, project_code, meeting_name):
                                 # 手動錄音優先：一旦偵測到網頁手動錄音啟動，立刻停掉自動錄音
                                 if is_manual_recording_active():
                                     stop_reason = "偵測到網頁手動錄音啟動（手動優先），自動錄音已禮讓停止"
+                                    yielded_to_manual = True
                                     manual_stop_requested = True
                                     break
                                 if silence_duration > WARN_SILENCE_SECONDS and not warned_silence:
@@ -340,14 +363,16 @@ def record_worker(meeting_uid, project_code, meeting_name):
             is_recording = False
             manual_stop_requested = False
 
-        trigger_alert("會議錄音已結束", f"原因：{stop_reason}\n檔案已儲存至 {daily_save_dir}，即將在背景自動轉檔...")
-
-        # 啟動背景執行緒接續跑 Step 2 ~ Step 4 並發送通知
-        threading.Thread(
-            target=_auto_run_after_meeting,
-            args=(project_code, today_str, recorded_files),
-            daemon=True
-        ).start()
+        if yielded_to_manual:
+            trigger_alert("自動錄音已禮讓手動錄音", f"原因：{stop_reason}\n本次片段不自動產出，改由網頁手動錄音接手。")
+        else:
+            trigger_alert("會議錄音已結束", f"原因：{stop_reason}\n場次：{session_id}\n檔案已儲存至 {daily_save_dir}，即將在背景自動轉檔...")
+            # 啟動背景執行緒接續跑 Step 2 ~ Step 4 並發送通知
+            threading.Thread(
+                target=_auto_run_after_meeting,
+                args=(project_code, today_str, recorded_files, session_id),
+                daemon=True
+            ).start()
 
 
 def main():
@@ -358,17 +383,28 @@ def main():
     print(f"• 自動散會判定：連續無聲 {AUTO_END_SILENCE_SECONDS} 秒\n")
 
     current_thread = None
+    current_meeting_uid = None
     while True:
         if is_manual_recording_active():
             if is_recording:
                 is_recording = False
+                current_meeting_uid = None
             time.sleep(5)
             continue
         meeting_uid, project_code, meeting_name = get_current_google_meeting()
 
+        # [20261217] 修正原因：偵測連續會議（Back-to-Back）時，若 meeting_uid 切換則先安全結束前一場再立即開錄新場次
+        if meeting_name and is_recording and meeting_uid != current_meeting_uid:
+            print(f"\n🔄 [偵測到下一場連續會議] 先結束前一場 ({current_meeting_uid})，準備切換至 [{project_code}] {meeting_name}...")
+            is_recording = False
+            if current_thread:
+                current_thread.join(timeout=8)
+            current_meeting_uid = None
+
         if meeting_name and not is_recording:
             is_recording = True
             manual_stop_requested = False
+            current_meeting_uid = meeting_uid
             trigger_alert("會議開始，自動開啟錄音", f"[{project_code}] {meeting_name}")
             current_thread = threading.Thread(
                 target=record_worker,
@@ -379,8 +415,9 @@ def main():
 
         elif not meeting_name and is_recording:
             is_recording = False
+            current_meeting_uid = None
             if current_thread:
-                current_thread.join(timeout=5)
+                current_thread.join(timeout=8)
 
         time.sleep(30)
 

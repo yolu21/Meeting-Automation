@@ -256,6 +256,33 @@
               </div>
             </div>
 
+            <!-- [20261217] 新增原因：新增同日多場會議場次選擇器與「＋ 建立新場次」按鈕，避免同一天多場會議的錄音、筆記與產出互相覆蓋 -->
+            <div
+              class="mt-5 pt-5 border-t border-slate-100 grid grid-cols-1 md:grid-cols-12 gap-4 items-end"
+            >
+              <div class="md:col-span-8">
+                <label class="block text-sm font-medium text-slate-700 mb-2"
+                  >會議場次（同日有多場會議時，可切換或建立新場次隔離素材與產出）</label
+                >
+                <select
+                  id="global_session"
+                  onchange="refreshSessionMaterials(false)"
+                  class="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="">預設場次（單場 / 舊版相容）</option>
+                </select>
+              </div>
+              <div class="md:col-span-4 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onclick="createNewSession()"
+                  class="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium shadow-sm transition cursor-pointer"
+                >
+                  <span>＋ 建立新會議場次</span>
+                </button>
+              </div>
+            </div>
+
             <!-- [20261217] 修正原因：將原第七區（NAS 文件路徑與 Google Drive 音檔設定）整合至第一區可折疊面板，開會前即可檢視與設定，同時不壓縮下方錄音區視窗 -->
             <details
               id="sec-storage"
@@ -868,6 +895,10 @@
       let chunkInterval = null;
       let partNumber = 1;
       let isManualStopping = false;
+      // [20261217] 新增原因：鎖定錄音當下的專案與場次代碼，確保整場手動錄音的所有分段皆落於同一個新建場次
+      let activeRecordingProject = "AUTO";
+      let activeRecordingSessionId = "";
+      let currentSessionHasMaterials = false;
 
       const CHUNK_MS = 15 * 60 * 1000;
 
@@ -923,7 +954,9 @@
       }
 
       async function uploadAudioChunk(blob, partIdx, isFinalPart) {
-        const proj = document.getElementById("global_project").value;
+        const proj =
+          activeRecordingProject ||
+          document.getElementById("global_project").value;
         const dateStr = document.getElementById("global_date").value.trim();
         const author =
           document.getElementById("user_author").value || "網頁使用者";
@@ -938,6 +971,8 @@
         const uploadFd = new FormData();
         uploadFd.append("project_code", proj);
         uploadFd.append("date_str", dateStr);
+        // [20261217] 修正原因：固定送出錄音啟動時鎖定的場次代碼，避免錄音途中切換下拉選單導致分段錯置
+        uploadFd.append("session_id", activeRecordingSessionId);
         uploadFd.append(
           "generate_sa",
           document.getElementById("rerun_sa_chk").checked ? "true" : "false",
@@ -951,7 +986,7 @@
         await fetch("/submit", { method: "POST", body: uploadFd });
         if (isFinalPart) {
           refreshStatus();
-          refreshSessionMaterials();
+          refreshSessionMaterials(true);
         }
       }
 
@@ -994,13 +1029,26 @@
           );
           return;
         }
+        // [20261217] 修正原因：每次點擊手動錄音皆跳出建立新場次視窗；若使用者按「取消」（不建新場次）則改用預設／目前場次繼續錄音
+        const createdSession = await createNewSession(
+          true,
+          "是否要建立新會議場次？\n• 輸入場次名稱（或留空）按「確定」：自動建立新場次並開始錄音\n• 按「取消」：不建立新場次，直接使用預設／目前場次開始錄音",
+        );
+
         try {
           activeStream = await navigator.mediaDevices.getUserMedia({
             audio: true,
           });
-          const proj = document.getElementById("global_project").value;
+          const proj =
+            (createdSession && createdSession.resolved_project) ||
+            document.getElementById("global_project").value;
           const author =
             document.getElementById("user_author").value || "網頁使用者";
+          activeRecordingProject = proj;
+          activeRecordingSessionId =
+            (createdSession && createdSession.session_id) ||
+            document.getElementById("global_session").value ||
+            "";
 
           const lockFd = new FormData();
           lockFd.append("active", "true");
@@ -1064,16 +1112,124 @@
           mediaRecorder.stop();
         }
       }
-      // ================= 2. 線上共編筆記 ＆ 素材看板 ＆ 一鍵重跑 =================
-      async function refreshSessionMaterials() {
+      // ================= 2. 同日多場次管理 ＆ 線上共編筆記 ＆ 素材看板 ＆ 一鍵重跑 =================
+      // [20261217] 新增原因：同步更新當日場次下拉選單與建立新會議場次，支援同一天開多場會議彼此獨立
+      function renderSessionDropdown(sessions, preferredSid) {
+        const sel = document.getElementById("global_session");
+        const prevVal =
+          preferredSid !== undefined ? preferredSid : sel.value || "";
+        sel.innerHTML = "";
+
+        const hasLegacy = (sessions || []).some((s) => s.id === "");
+        (sessions || []).forEach((s) => {
+          const opt = document.createElement("option");
+          opt.value = s.id;
+          const counts = `錄音${s.recordings} / 逐字稿${s.transcripts} / 文件${s.outputs}`;
+          opt.textContent = `${s.label}（${counts}）`;
+          sel.appendChild(opt);
+        });
+
+        if (!hasLegacy) {
+          const defOpt = document.createElement("option");
+          defOpt.value = "";
+          defOpt.textContent = "預設場次（單場 / 舊版相容）";
+          sel.appendChild(defOpt);
+        }
+
+        const existsInOptions = Array.from(sel.options).some(
+          (o) => o.value === prevVal,
+        );
+        if (existsInOptions) {
+          sel.value = prevVal;
+        } else if (sessions && sessions.length > 0) {
+          sel.value = sessions[0].id;
+        } else {
+          sel.value = "";
+        }
+      }
+
+      async function createNewSession(silent = false, customPromptMsg = null) {
+        const proj = document.getElementById("global_project").value;
+        const dateStr = document.getElementById("global_date").value.trim();
+        if (!dateStr) {
+          alert("請先填入會議日期（YYYYMMDD）");
+          return null;
+        }
+        const title = prompt(
+          customPromptMsg ||
+            "請輸入新會議場次名稱（選填，留空將自動以目前時間命名，例如 1430_會議）：",
+          "",
+        );
+        if (title === null) return null;
+
+        const fd = new FormData();
+        fd.append("project_code", proj);
+        fd.append("date_str", dateStr);
+        fd.append("session_title", title.trim());
+
+        const res = await fetch("/api/sessions", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          alert("建立場次失敗：" + (data.detail || "未知錯誤"));
+          return null;
+        }
+        // [20261217] 新增原因：若原本選 AUTO 且新場次名稱命中特定專案，同步鎖定歸屬專案避免後續分段寫到不同專案
+        const projSel = document.getElementById("global_project");
+        if (
+          proj === "AUTO" &&
+          data.resolved_project &&
+          Array.from(projSel.options).some(
+            (o) => o.value === data.resolved_project,
+          )
+        ) {
+          projSel.value = data.resolved_project;
+        }
+        await refreshSessionMaterials(true, data.session_id);
+        if (!silent) {
+          alert(
+            `已建立並切換至新場次：[${data.resolved_project} / ${data.date_str} / ${data.session_id}]`,
+          );
+        }
+        return data;
+      }
+
+      async function refreshSessionMaterials(
+        syncSessionList = true,
+        forcedSessionId = undefined,
+      ) {
         const proj = document.getElementById("global_project").value;
         const dateStr = document.getElementById("global_date").value.trim();
         if (!dateStr) return;
 
+        let targetSid =
+          forcedSessionId !== undefined
+            ? forcedSessionId
+            : document.getElementById("global_session").value || "";
+
+        if (syncSessionList && forcedSessionId === undefined) {
+          const sRes = await fetch(
+            `/api/sessions?project_code=${encodeURIComponent(proj)}&date_str=${encodeURIComponent(dateStr)}`,
+          );
+          if (sRes.ok) {
+            const sData = await sRes.json();
+            renderSessionDropdown(sData.sessions, targetSid);
+            targetSid = document.getElementById("global_session").value || "";
+          }
+        }
+
         const res = await fetch(
-          `/api/session-materials?project_code=${encodeURIComponent(proj)}&date_str=${encodeURIComponent(dateStr)}`,
+          `/api/session-materials?project_code=${encodeURIComponent(proj)}&date_str=${encodeURIComponent(dateStr)}&session_id=${encodeURIComponent(targetSid)}`,
         );
+        if (!res.ok) return;
         const data = await res.json();
+
+        if (syncSessionList) {
+          renderSessionDropdown(data.sessions || [], data.session_id);
+        }
+
+        currentSessionHasMaterials =
+          (data.recordings && data.recordings.length > 0) ||
+          (data.transcripts && data.transcripts.length > 0);
 
         const panel = document.getElementById("materials_panel");
         // [20261216] 修正原因：將後端回傳的專案名稱、日期與檔名經 escapeHtml 跳脫後再寫入 innerHTML，防範 XSS
@@ -1081,8 +1237,11 @@
           arr.length > 0
             ? arr.map(escapeHtml).join("、")
             : '<span class="text-slate-400">尚無</span>';
+        const sessionLabel = data.session_id
+          ? escapeHtml(data.session_id)
+          : "預設場次";
         panel.innerHTML = `
-    <div><span class="font-medium text-slate-600">目前歸屬專案：</span><span class="text-blue-700 font-semibold">${escapeHtml(data.resolved_project)}</span>（${escapeHtml(data.date_str)}）</div>
+    <div><span class="font-medium text-slate-600">目前歸屬專案：</span><span class="text-blue-700 font-semibold">${escapeHtml(data.resolved_project)}</span>（${escapeHtml(data.date_str)}）｜<span class="font-medium text-slate-600">場次：</span><span class="text-indigo-700 font-semibold">${sessionLabel}</span></div>
     <div><span class="font-medium text-slate-600">錄音檔 (${data.recordings.length})：</span>${joinEscaped(data.recordings)}</div>
     <div><span class="font-medium text-slate-600">逐字稿 (${data.transcripts.length})：</span>${joinEscaped(data.transcripts)}</div>
     <div><span class="font-medium text-slate-600">筆記檔 (${data.note_files.length})：</span>${joinEscaped(data.note_files)}</div>
@@ -1098,6 +1257,7 @@
       async function saveCollabNote(mode) {
         const proj = document.getElementById("global_project").value;
         const dateStr = document.getElementById("global_date").value.trim();
+        const sessionId = document.getElementById("global_session").value || "";
         const author =
           document.getElementById("user_author").value.trim() || "同事";
         const content = document.getElementById("collab_note_box").value;
@@ -1105,6 +1265,7 @@
         const fd = new FormData();
         fd.append("project_code", proj);
         fd.append("date_str", dateStr);
+        fd.append("session_id", sessionId);
         fd.append("author_name", author);
         fd.append("note_content", content);
         fd.append("mode", mode);
@@ -1116,8 +1277,9 @@
         if (res.ok) {
           const data = await res.json();
           document.getElementById("collab_note_box").value = data.full_text;
-          alert(`共編筆記已儲存至 [${data.resolved_project} / ${dateStr}]`);
-          refreshSessionMaterials();
+          const sidText = data.session_id ? ` / ${data.session_id}` : "";
+          alert(`共編筆記已儲存至 [${data.resolved_project} / ${dateStr}${sidText}]`);
+          refreshSessionMaterials(true, data.session_id);
         } else {
           const err = await res.json();
           alert("儲存失敗：" + (err.detail || "未知錯誤"));
@@ -1127,11 +1289,13 @@
       async function triggerRerunPipeline() {
         const proj = document.getElementById("global_project").value;
         const dateStr = document.getElementById("global_date").value.trim();
+        const sessionId = document.getElementById("global_session").value || "";
         const genSa = document.getElementById("rerun_sa_chk").checked;
 
         const fd = new FormData();
         fd.append("project_code", proj);
         fd.append("date_str", dateStr);
+        fd.append("session_id", sessionId);
         fd.append("generate_sa", genSa ? "true" : "false");
         fd.append("model_spec", document.getElementById("global_model").value);
         const res = await fetch("/api/rerun-pipeline", {
@@ -1140,8 +1304,9 @@
         });
         const data = await res.json();
         if (res.ok) {
+          const sidText = data.session_id ? ` / 場次：${data.session_id}` : "";
           alert(
-            `已啟動重新融合產出（專案：[${data.resolved_project}]），請在下方查看進度。`,
+            `已啟動重新融合產出（專案：[${data.resolved_project}]${sidText}），請在下方查看進度。`,
           );
           refreshStatus();
         }
@@ -1162,6 +1327,10 @@
             document.getElementById("global_date").value.trim(),
           );
           fd.append(
+            "session_id",
+            document.getElementById("global_session").value || "",
+          );
+          fd.append(
             "model_spec",
             document.getElementById("global_model").value,
           );
@@ -1169,10 +1338,11 @@
           const res = await fetch("/submit", { method: "POST", body: fd });
           const data = await res.json();
           if (res.ok) {
-            alert(`已歸類至專案 [${data.resolved_project}] 並啟動背景生成。`);
+            const sidText = data.session_id ? ` / 場次：${data.session_id}` : "";
+            alert(`已歸類至專案 [${data.resolved_project}]${sidText} 並啟動背景生成。`);
             e.target.reset();
             refreshStatus();
-            refreshSessionMaterials();
+            refreshSessionMaterials(true, data.session_id);
           } else {
             alert(data.detail || "送出失敗");
           }
@@ -1199,10 +1369,11 @@
         const tbody = document.getElementById("task_tbody");
         if (data.tasks.length > 0) {
           // [20261216] 修正原因：任務欄位（含錯誤訊息 status）改經 escapeHtml 跳脫後再渲染，避免異常字串觸發 XSS
+          // [20261217] 修正原因：於任務列一併顯示所屬場次標籤，方便辨識同日不同會議執行進度
           tbody.innerHTML = data.tasks
             .map(
               (t) =>
-                `<tr class="hover:bg-slate-50"><td class="px-4 py-2.5 font-mono text-xs">${escapeHtml(t.id)}</td><td class="px-4 py-2.5 font-semibold text-slate-800">${escapeHtml(t.project)}</td><td class="px-4 py-2.5">${escapeHtml(t.date)}</td><td class="px-4 py-2.5 text-slate-500">${escapeHtml(t.created_at)}</td><td class="px-4 py-2.5 text-slate-500">${escapeHtml(t.finished_at)}</td><td class="px-4 py-2.5">${escapeHtml(t.status)}</td></tr>`,
+                `<tr class="hover:bg-slate-50"><td class="px-4 py-2.5 font-mono text-xs">${escapeHtml(t.id)}</td><td class="px-4 py-2.5 font-semibold text-slate-800">${escapeHtml(t.project)}${t.session ? `<span class="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-xs font-normal">${escapeHtml(t.session)}</span>` : ""}</td><td class="px-4 py-2.5">${escapeHtml(t.date)}</td><td class="px-4 py-2.5 text-slate-500">${escapeHtml(t.created_at)}</td><td class="px-4 py-2.5 text-slate-500">${escapeHtml(t.finished_at)}</td><td class="px-4 py-2.5">${escapeHtml(t.status)}</td></tr>`,
             )
             .join("");
         } else {
@@ -1262,11 +1433,12 @@
                   .map(
                     (f) =>
                       `<div class="flex items-center justify-between py-2.5 px-3 border-b border-dashed border-slate-200 last:border-b-0">
-          <div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${f.session ? `<span class="inline-flex items-center px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-xs font-medium">${escapeHtml(f.session)}</span>` : ""}
             <span class="font-medium text-slate-800">${escapeHtml(f.name)}</span>
-            <span class="ml-2 text-xs text-slate-400">(${escapeHtml(f.mtime)})</span>
+            <span class="text-xs text-slate-400">(${escapeHtml(f.mtime)})</span>
           </div>
-          <a href="/download?path=${escapeHtml(encodeURIComponent(f.rel_path))}" class="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition">下載 Word</a>
+          <a href="/download?path=${escapeHtml(encodeURIComponent(f.rel_path))}" class="shrink-0 ml-3 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition">下載 Word</a>
         </div>`,
                   )
                   .join("");

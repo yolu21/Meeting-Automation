@@ -55,45 +55,72 @@ def wait_until_file_ready(filepath: str, timeout: int = 60) -> bool:
     return False
 
 
-def get_target_transcript_dir(audio_path: Path) -> Path:
-    """鏡像音檔的 '專案名稱/YYYYMMDD' 路徑結構建立逐字稿輸出資料夾
-    [20261216] 修正原因：動態呼叫 get_transcripts_dir() / get_recordings_dir()，使網頁切換 NAS 路徑後無須重啟即刻生效
+def parse_audio_hierarchy(audio_path: Path):
+    """
+    [20261217] 新增原因：同時解析「專案/YYYYMMDD/場次」三層多場次結構與舊版「專案/YYYYMMDD」兩層結構，
+    避免多場次下誤判 project_code 與 date_folder。
     """
     parent_name = audio_path.parent.name
     grandparent_name = audio_path.parent.parent.name
+    great_grandparent_name = audio_path.parent.parent.parent.name
     watch_root_name = get_recordings_dir().name
-    transcript_base = get_transcripts_dir()
+
+    if len(grandparent_name) == 8 and grandparent_name.isdigit():
+        session_id = parent_name
+        date_folder = grandparent_name
+        project_code = (
+            great_grandparent_name
+            if (great_grandparent_name and great_grandparent_name != watch_root_name)
+            else "DEFAULT"
+        )
+        return project_code, date_folder, session_id
 
     if len(parent_name) == 8 and parent_name.isdigit():
         date_folder = parent_name
-        if grandparent_name and grandparent_name != watch_root_name:
-            target_dir = transcript_base / grandparent_name / date_folder
-        else:
-            target_dir = transcript_base / "DEFAULT" / date_folder
-    else:
-        date_folder = datetime.datetime.now().strftime("%Y%m%d")
-        target_dir = transcript_base / "DEFAULT" / date_folder
+        project_code = (
+            grandparent_name
+            if (grandparent_name and grandparent_name != watch_root_name)
+            else "DEFAULT"
+        )
+        return project_code, date_folder, ""
 
+    return "DEFAULT", datetime.datetime.now().strftime("%Y%m%d"), ""
+
+
+def get_target_transcript_dir(audio_path: Path) -> Path:
+    """鏡像音檔的 '專案名稱/YYYYMMDD(/場次)' 路徑結構建立逐字稿輸出資料夾
+    [20261216] 修正原因：動態呼叫 get_transcripts_dir() / get_recordings_dir()，使網頁切換 NAS 路徑後無須重啟即刻生效
+    [20261217] 修正原因：支援三層多場次目錄鏡像，同日多場會議逐字稿彼此隔離
+    """
+    project_code, date_folder, session_id = parse_audio_hierarchy(audio_path)
+    transcript_base = get_transcripts_dir()
+    target_dir = (
+        transcript_base / project_code / date_folder / session_id
+        if session_id
+        else transcript_base / project_code / date_folder
+    )
     target_dir.mkdir(parents=True, exist_ok=True)
     return target_dir
 
 
 def transcribe_audio_file(audio_path: str, provider: str = None) -> str:
-    """呼叫統一轉接器 (Gemini 或 OpenAI) 進行逐字稿轉錄，並存入對應 專案/日期 資料夾
+    """呼叫統一轉接器 (Gemini 或 OpenAI) 進行逐字稿轉錄，並存入對應 專案/日期(/場次) 資料夾
     [20261216] 修正原因：新增 provider 參數，讓網頁端切換 AI 供應商時轉錄步驟也能同步套用
+    [20261217] 修正原因：改由 parse_audio_hierarchy 精準取得 project_code / date_folder / session_id
     """
     audio_file_obj = Path(audio_path).resolve()
+    project_code, date_folder, session_id = parse_audio_hierarchy(audio_file_obj)
     target_dir = get_target_transcript_dir(audio_file_obj)
     output_txt_path = target_dir / f"{audio_file_obj.stem}.txt"
 
-    project_code = target_dir.parent.name
     active_provider = provider or get_project_provider(project_code)
+    display_scope = f"{project_code}/{date_folder}/{session_id}" if session_id else f"{project_code}/{date_folder}"
 
     if output_txt_path.exists():
-        print(f"[略過] 逐字稿已存在：{project_code}/{target_dir.name}/{output_txt_path.name}")
+        print(f"[略過] 逐字稿已存在：{display_scope}/{output_txt_path.name}")
         return str(output_txt_path)
 
-    print(f"\n⏳ [開始處理] 偵測到音檔：{project_code}/{audio_file_obj.parent.name}/{audio_file_obj.name}")
+    print(f"\n⏳ [開始處理] 偵測到音檔：{display_scope}/{audio_file_obj.name}")
     if not wait_until_file_ready(audio_path):
         print(f"[錯誤] 檔案似乎仍在錄製中或無法讀取：{audio_path}")
         return ""
@@ -106,7 +133,8 @@ def transcribe_audio_file(audio_path: str, provider: str = None) -> str:
         print(f"✅ [轉錄完成] 已儲存至：{output_txt_path}")
 
         # [20261216] 新增原因：確認逐字稿已成功寫入本機/NAS 後，若已啟用 Google Drive 則上傳音檔並於驗證成功後刪除本機檔
-        offload_audio_to_gdrive(audio_file_obj, project_code, target_dir.name)
+        # [20261217] 修正原因：傳遞正確的 date_folder 與 session_id 至 Google Drive，使雲端音檔亦依場次分類
+        offload_audio_to_gdrive(audio_file_obj, project_code, date_folder, session_id=session_id)
         return str(output_txt_path)
 
     except Exception as e:

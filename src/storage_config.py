@@ -264,3 +264,114 @@ def is_subpath_safe(base_dir: Path, target_path: Path) -> bool:
         return Path(target_norm).is_relative_to(Path(base_norm))
     except Exception:
         return False
+
+
+# [20261217] 新增原因：支援同一專案同一天有多場會議（Session 隔離），避免逐字稿、共編筆記與會議紀錄互相覆蓋混合
+SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_\-\u4e00-\u9fff]{1,60}$")
+
+
+def normalize_session_id(session_id: Optional[str]) -> str:
+    """驗證並正規化會議場次代碼（空字串或 DEFAULT 代表相容舊版平鋪於 YYYYMMDD 根目錄）"""
+    clean = (session_id or "").strip()
+    if not clean or clean.upper() in ("DEFAULT", "LEGACY"):
+        return ""
+    if ".." in clean or not SAFE_SESSION_ID_RE.match(clean):
+        raise ValueError("無效的會議場次名稱（僅允許中英文、數字、底線與連字號，最長 60 字）")
+    return clean
+
+
+def build_session_id(title: str = "", existing_ids: Optional[List[str]] = None) -> str:
+    """依目前時間（HHMM）與自訂名稱建立不重複的會議場次代碼，例如 1430_測試檢討"""
+    hhmm = datetime.datetime.now().strftime("%H%M")
+    safe_part = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]+", "_", (title or "").strip()).strip("_")
+    safe_part = safe_part[:32] if safe_part else "會議"
+    # 若使用者輸入已自帶四碼時間前綴（如 1430_需求），不重複加前綴
+    if re.match(r"^\d{4}_", safe_part):
+        base_id = safe_part
+    else:
+        base_id = f"{hhmm}_{safe_part}"
+
+    used = set(existing_ids or [])
+    candidate = base_id
+    suffix = 2
+    while candidate in used:
+        candidate = f"{base_id}_{suffix}"
+        suffix += 1
+    return candidate
+
+
+def resolve_session_dir(
+    base_dir: Path,
+    project_code: str,
+    date_str: str,
+    session_id: Optional[str] = None,
+) -> Path:
+    """依 session_id 決定檔案目錄：<base>/<project>/<date>/ 或 <base>/<project>/<date>/<session_id>/"""
+    clean_session = normalize_session_id(session_id)
+    date_dir = base_dir / project_code / date_str
+    return (date_dir / clean_session) if clean_session else date_dir
+
+
+def list_sessions_for_project_date(
+    project_code: str,
+    date_str: str,
+    recordings_root: Optional[Path] = None,
+    transcripts_root: Optional[Path] = None,
+    notes_root: Optional[Path] = None,
+    outputs_root: Optional[Path] = None,
+) -> List[Dict]:
+    """
+    [20261217] 新增原因：掃描當日同專案下所有會議場次子資料夾（並相容舊版根目錄散落檔案），
+    回傳依最新修改時間降冪排列的場次清單供網頁切換與防誤混判斷。
+    """
+    roots = {
+        "recordings": recordings_root or get_recordings_dir(),
+        "transcripts": transcripts_root or get_transcripts_dir(),
+        "notes": notes_root or get_notes_dir(),
+        "outputs": outputs_root or get_outputs_dir(),
+    }
+    sessions_map: Dict[str, Dict] = {}
+
+    def _ensure_entry(sid: str) -> Dict:
+        if sid not in sessions_map:
+            sessions_map[sid] = {
+                "id": sid,
+                "label": sid if sid else "預設場次（單場/舊版相容）",
+                "recordings": 0,
+                "transcripts": 0,
+                "notes": 0,
+                "outputs": 0,
+                "latest_ts": 0.0,
+            }
+        return sessions_map[sid]
+
+    for kind, root_dir in roots.items():
+        date_dir = root_dir / project_code / date_str
+        if not date_dir.exists():
+            continue
+        for item in date_dir.iterdir():
+            if item.is_file():
+                entry = _ensure_entry("")
+                entry[kind] += 1
+                mtime = item.stat().st_mtime
+                if mtime > entry["latest_ts"]:
+                    entry["latest_ts"] = mtime
+            elif item.is_dir() and not item.name.startswith("."):
+                sid = item.name
+                entry = _ensure_entry(sid)
+                dir_mtime = item.stat().st_mtime
+                if dir_mtime > entry["latest_ts"]:
+                    entry["latest_ts"] = dir_mtime
+                for sub_f in item.iterdir():
+                    if sub_f.is_file():
+                        entry[kind] += 1
+                        f_mtime = sub_f.stat().st_mtime
+                        if f_mtime > entry["latest_ts"]:
+                            entry["latest_ts"] = f_mtime
+
+    result = sorted(
+        sessions_map.values(),
+        key=lambda x: (x["latest_ts"], x["id"]),
+        reverse=True,
+    )
+    return result

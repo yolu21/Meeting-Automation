@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types, errors as gemini_errors
 from openai import OpenAI, RateLimitError, APIConnectionError, InternalServerError
+from prompt_loader import load_prompt
 
 load_dotenv()
 
@@ -57,7 +58,10 @@ def transcribe_audio_unified(audio_path: str, prompt: str, provider: str = None)
                         model=OPENAI_TRANSCRIBE_MODEL,
                         file=f,
                         language="zh",
-                        prompt="以下為台灣軟體系統分析（SA）與 BPM 電子簽核會議討論，請使用繁體中文轉錄，保留 SQL、Table、BPM、FSe7en 等英文專有名詞。"
+                        prompt=load_prompt(
+                            "transcribe_openai.md",
+                            fallback="以下為台灣軟體系統分析（SA）與 BPM 電子簽核會議討論，請使用繁體中文轉錄，保留 SQL、Table、BPM、FSe7en 等英文專有名詞。",
+                        )
                     )
                 return resp.text.strip()
             except (RateLimitError, APIConnectionError, InternalServerError) as e:
@@ -141,7 +145,13 @@ def generate_structured_unified(
                 api_kwargs = {
                     "model": target_openai_model,
                     "messages": [
-                        {"role": "system", "content": "你是一位精通台灣企業軟體系統分析與 BPM 開發的資深架構師，請嚴格依據指定 JSON Schema 輸出繁體中文結果。"},
+                        {
+                            "role": "system",
+                            "content": load_prompt(
+                                "llm_structured_system.md",
+                                fallback="你是一位精通台灣企業軟體系統分析與 BPM 開發的資深架構師，請嚴格依據指定 JSON Schema 輸出繁體中文結果。",
+                            ),
+                        },
                         {"role": "user", "content": prompt}
                     ],
                     "response_format": response_schema,

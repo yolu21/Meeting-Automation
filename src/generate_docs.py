@@ -3,6 +3,7 @@ import re
 import json
 import sys
 import time
+import difflib
 import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -10,10 +11,12 @@ from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 from docx import Document
 from docx.shared import Pt
-from docx.oxml.ns import qn
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import qn, nsdecls
 import gspread
 from google.oauth2.service_account import Credentials
 from llm_provider import generate_structured_unified
+from prompt_loader import render_prompt
 # [20261216] 新增原因：改由 storage_config 動態取得文件根目錄，支援即時切換 NAS (\\IP\資料夾) 或本機路徑
 from storage_config import (
     BASE_DIR,
@@ -42,12 +45,18 @@ EXAMPLE_MEETING_TEMPLATE = BASE_DIR / "templates" / "meeting_template_example.do
 
 # ================= 1. 定義結構化輸出資料模型 =================
 class SubSection(BaseModel):
-    sub_title: str = Field(description="次標題名稱（不含編號，程式會自動加上 (一)、(二)）")
-    items: List[str] = Field(description="具體討論重點與決議事項（不含編號，程式會自動加上 1. 2.）")
+    sub_title: str = Field(description="精簡的次標題名稱（不含任何編號如 (一)，Word 會自動套用編號）")
+    items: List[str] = Field(
+        description=(
+            "經潤飾後的正式決議條文與實務作業流程（不含任何編號如 1.）："
+            "必須完整涵蓋手打筆記中對應主題的每一項重點，並融入逐字稿補充的遺漏細節；"
+            "直接寫結論、修改規格、簽核流程與注意事項，不寫討論過程與發言人，也禁止出現「依據手打筆記／逐字稿」等來源字眼"
+        )
+    )
 
 
 class MainSection(BaseModel):
-    main_title: str = Field(description="大主題名稱（不含編號，程式會自動加上 一、二、三）")
+    main_title: str = Field(description="精簡的大主題名稱，例如表單名稱或議題分類（不含任何編號如 一、，Word 會自動套用編號；請勿建立空白章節）")
     sub_sections: List[SubSection]
 
 
@@ -62,20 +71,32 @@ class EngineerTask(BaseModel):
 
 
 class MeetingOutput(BaseModel):
-    meeting_subject: str = Field(description="會議主旨")
+    meeting_subject: str = Field(description="精簡明確的會議主旨（若手打筆記已有寫明主旨請優先沿用並適度潤飾）")
     meeting_datetime: str = Field(description="會議日期與時間，格式如 2026/12/15 14:00 - 15:30")
     location: str = Field(description="會議地點或線上會議室名稱，未提及則填 '線上會議 / 待確認'")
     attendees: List[str] = Field(description="出席人員名單")
     chairperson: str = Field(description="會議主席姓名（若未提及請填 '待確認'）")
     recorder: str = Field(description="會議記錄人姓名（若未提及請填 '待確認'）")
-    sections: List[MainSection] = Field(description="會議內容核心章節（大主題 一、二、三 與次標題 (一)、(二)）")
-    pending_items: List[str] = Field(description="會後仍待確認、待客戶回覆或下次追蹤的事項清單（不含編號）")
+    sections: List[MainSection] = Field(
+        description="會議決議與實務流程核心章節（完整保留潤飾後的手打筆記要點，並以逐字稿補齊遺漏決議與流程細節，不含冗長討論過程）"
+    )
+    pending_items: List[str] = Field(
+        description=(
+            "會後仍待確認、待客戶／業務端提供（如範本、原始紙本單據、下拉清單、組織與核決權限等）或需會後發信確認的完整追蹤清單"
+            "（不含編號，不需寫發言人或資料來源；即使散落在各表單段落中，也必須統一彙整於此）"
+        )
+    )
     next_meeting_time: str = Field(description="下次會議預計日期與時間，未提及則填 '待定'")
     engineer_tasks: List[EngineerTask] = Field(description="萃取出給工程師執行的具體研發待辦事項")
 
 class ChunkDigest(BaseModel):
-    period_topic: str = Field(description="本時段討論的核心主題")
-    key_decisions: List[str] = Field(description="具體討論重點、技術限制與決議事項")
+    period_topic: str = Field(description="本時段討論的核心主題或表單名稱")
+    key_decisions: List[str] = Field(
+        description="僅保留最終決議（工程師修改結論）、簽核規則、實務流程與例外注意事項；去除寒暄、來回討論過程、發言人歸屬與資料來源描述"
+    )
+    pending_items: List[str] = Field(
+        description="本時段提及需待客戶確認、提供範本／單據／清單或會後發信追蹤的事項"
+    )
     tasks: List[EngineerTask] = Field(description="本時段提及的工程師待辦事項")
 
 
@@ -164,15 +185,17 @@ def summarize_long_transcript_in_chunks(project_cfg: dict, transcript_text: str,
 
     for idx, chunk_text in enumerate(chunks, start=1):
         print(f"   ⏳ 正在提煉第 {idx}/{len(chunks)} 階段逐字稿重點...")
-        prompt = f"""
-請從以下會議逐字稿片段中，完整保留所有技術決議、資料表/程式名稱、例外邏輯與工程師待辦事項，切勿遺漏任何細節。
-
-### 專案規範：
-{custom_instruction}
-
-【逐字稿片段】：
-{chunk_text}
-"""
+        prompt = render_prompt(
+            "meeting_chunk_digest.md",
+            variables={
+                "custom_instruction": custom_instruction,
+                "chunk_text": chunk_text,
+            },
+            fallback=(
+                "請從以下會議逐字稿片段精簡萃取技術修改決議、實務作業流程、待確認事項與工程師待辦。\n\n"
+                "### 專案規範：\n{{custom_instruction}}\n\n【逐字稿片段】：\n{{chunk_text}}"
+            ),
+        )
         digest = generate_structured_unified(
             prompt=prompt,
             response_schema=ChunkDigest,
@@ -196,24 +219,22 @@ def analyze_meeting_content(project_cfg: dict, transcript_text: str, notes_text:
 
     processed_transcript = summarize_long_transcript_in_chunks(project_cfg, transcript_text, model_spec=model_spec)
 
-    prompt = f"""
-你是一位資深的企業軟體系統分析師（SA）與技術專案經理。目前正在處理【{project_name}】的會議紀錄。
-請根據以下【手打會議筆記】與【語音逐字稿重點】，整合出一份專業、精準的「會議紀錄」與「工程師執行待辦清單」。
-
-### 專案專屬規範：
-{custom_instruction}
-
-### 融合原則：
-1. **手打筆記為骨幹：** 若手打筆記中有明確記錄的決議、欄位名稱或結論，必須優先採用並保留原意。
-2. **逐字稿補完細節：** 從逐字稿中提取手打筆記未寫全的「技術限制、例外條件、討論脈絡與負責人」。
-3. **保留專業術語：** 資料庫 Table 名稱、預存程序（Stored Procedure）、BPM 流程節點與程式參數請保留完整原文。
-
-【手打會議筆記】：
-{notes_text if notes_text else "（本次無提供手打筆記，請完全依據逐字稿整理）"}
-
-【完整語音逐字稿 / 階段提煉重點】：
-{processed_transcript}
-"""
+    meeting_prompt_file = project_cfg.get("meeting_prompt_file") or "meeting_minutes.md"
+    prompt = render_prompt(
+        meeting_prompt_file,
+        variables={
+            "project_name": project_name,
+            "custom_instruction": custom_instruction,
+            "notes_text": notes_text if notes_text else "（本次無提供筆記，請完全依據參考資料 B 整理決議與實務流程）",
+            "processed_transcript": processed_transcript,
+        },
+        fallback=(
+            "請整理【{{project_name}}】的正式會議紀錄與工程師待辦清單。\n\n"
+            "### 專案專屬規範：\n{{custom_instruction}}\n\n"
+            "【內部參考資料 A（筆記）】：\n{{notes_text}}\n\n"
+            "【內部參考資料 B（語音逐字稿 / 提煉重點）】：\n{{processed_transcript}}"
+        ),
+    )
     print(f"⏳ 正在融合【{project_name}】逐字稿與筆記並萃取結構化資料...")
     return generate_structured_unified(
         prompt=prompt,
@@ -225,11 +246,80 @@ def analyze_meeting_content(project_cfg: dict, transcript_text: str, notes_text:
 
 
 # ================= 4. 套用專案專屬 Word 表格範本 =================
-def set_run_font(run, font_name="標楷體", size_pt=11, bold=False):
+UNIFIED_FONT_SIZE_PT = 12
+UNIFIED_FONT_SIZE_HALF_PT = UNIFIED_FONT_SIZE_PT * 2  # 24 half-points = 12pt
+
+
+def set_run_font(run, font_name="標楷體", size_pt=UNIFIED_FONT_SIZE_PT, bold=False):
     run.font.name = font_name
     run._element.rPr.rFonts.set(qn('w:eastAsia'), font_name)
     run.font.size = Pt(size_pt)
     run.bold = bold
+
+
+def _set_paragraph_mark_font(paragraph, font_name="標楷體", size_pt=UNIFIED_FONT_SIZE_PT, bold: Optional[bool] = None):
+    """[20261217] 新增原因：設定段落標記 (w:pPr/w:rPr) 的字型與 12pt 字體大小，確保 Word 自動編號前綴（一、(一)、1.）與內文同為 12pt"""
+    pPr = paragraph._p.get_or_add_pPr()
+    rPr = pPr.find(qn("w:rPr"))
+    if rPr is None:
+        rPr = OxmlElement("w:rPr")
+        pPr.append(rPr)
+    rFonts = rPr.find(qn("w:rFonts"))
+    if rFonts is None:
+        rFonts = OxmlElement("w:rFonts")
+        rPr.append(rFonts)
+    rFonts.set(qn("w:ascii"), font_name)
+    rFonts.set(qn("w:eastAsia"), font_name)
+    rFonts.set(qn("w:hAnsi"), font_name)
+    half_pt = str(int(size_pt * 2))
+    for tag in ("w:sz", "w:szCs"):
+        el = rPr.find(qn(tag))
+        if el is None:
+            el = OxmlElement(tag)
+            rPr.append(el)
+        el.set(qn("w:val"), half_pt)
+    if bold is not None:
+        b_el = rPr.find(qn("w:b"))
+        if b_el is None:
+            b_el = OxmlElement("w:b")
+            rPr.append(b_el)
+        b_el.set(qn("w:val"), "1" if bold else "0")
+
+
+def _normalize_doc_styles_font_12(doc: Document):
+    """[20261217] 新增原因：將文件內既有樣式（Normal / Heading 1 / List Paragraph）與所有既有文字統一調整為 12pt 標楷體"""
+    for style_name in ("Normal", "Heading 1", "List Paragraph"):
+        try:
+            st = doc.styles[style_name]
+            st.font.size = Pt(UNIFIED_FONT_SIZE_PT)
+            st.font.name = "標楷體"
+            rPr = st.element.get_or_add_rPr()
+            rFonts = rPr.find(qn("w:rFonts"))
+            if rFonts is None:
+                rFonts = OxmlElement("w:rFonts")
+                rPr.append(rFonts)
+            rFonts.set(qn("w:ascii"), "標楷體")
+            rFonts.set(qn("w:eastAsia"), "標楷體")
+            rFonts.set(qn("w:hAnsi"), "標楷體")
+        except Exception:
+            pass
+
+
+def _enforce_all_runs_font_12(doc: Document):
+    """[20261217] 新增原因：儲存前確保整份文件（含範本靜態段落與表格標籤）所有文字皆為 12pt"""
+    for p in doc.paragraphs:
+        for run in p.runs:
+            run.font.size = Pt(UNIFIED_FONT_SIZE_PT)
+    visited = set()
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                if cell._tc in visited:
+                    continue
+                visited.add(cell._tc)
+                for p in cell.paragraphs:
+                    for run in p.runs:
+                        run.font.size = Pt(UNIFIED_FONT_SIZE_PT)
 
 
 def replace_cell_placeholders(cell, replacements: dict):
@@ -244,8 +334,19 @@ def replace_cell_placeholders(cell, replacements: dict):
             original_alignment = p.alignment
             p.text = ""
             run = p.add_run(new_text)
-            set_run_font(run, size_pt=11)
+            set_run_font(run, size_pt=UNIFIED_FONT_SIZE_PT)
             p.alignment = original_alignment
+
+
+def _insert_blank_paragraph_after(anchor_elm, doc: Document):
+    """[20261217] 新增原因：於兩個大主題之間插入一個空白行段落（無編號、12pt 行高）"""
+    p = doc.add_paragraph()
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(0)
+    _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT)
+    anchor_elm.addnext(p._p)
+    return p._p
+
 
 def _insert_paragraph_after(
     anchor_elm,
@@ -253,20 +354,148 @@ def _insert_paragraph_after(
     text: str,
     left_indent_pt: int = 0,
     bold: bool = False,
-    size_pt: int = 11,
+    size_pt: int = UNIFIED_FONT_SIZE_PT,
     style=None,
+    num_id: Optional[int] = None,
+    ilvl: int = 0,
 ):
-    # [20261217] 修正原因：支援指定段落 style（如範本的 Heading 1），讓大標自動套用 Word 階層編號與樣式
+    # [20261217] 修正原因：支援指定段落 style（如範本 Heading 1）與 Word 原生多層編號 (w:numPr)，並統一字體 12pt
     p = doc.add_paragraph(style=style) if style is not None else doc.add_paragraph()
-    if style is None:
+    if num_id is not None:
+        _apply_num_pr(p, num_id, ilvl)
+        p.paragraph_format.space_before = Pt(2 if bold else 1)
+        p.paragraph_format.space_after = Pt(2)
+    elif style is None:
         if left_indent_pt > 0:
             p.paragraph_format.left_indent = Pt(left_indent_pt)
-        p.paragraph_format.space_before = Pt(3 if bold else 1)
+        p.paragraph_format.space_before = Pt(2 if bold else 1)
         p.paragraph_format.space_after = Pt(2)
+    _set_paragraph_mark_font(p, size_pt=size_pt, bold=bold)
     run = p.add_run(text)
     set_run_font(run, size_pt=size_pt, bold=bold)
     anchor_elm.addnext(p._p)
     return p._p
+
+
+def _get_numbering_root(doc: Document):
+    """[20261217] 新增原因：取得文件的 word/numbering.xml 根節點，供注入標準多層次編號與懸掛縮排"""
+    try:
+        return doc.part.numbering_part.element
+    except Exception:
+        return None
+
+
+def _next_numbering_ids(numbering_elm):
+    max_abs = -1
+    for an in numbering_elm.findall(qn("w:abstractNum")):
+        try:
+            max_abs = max(max_abs, int(an.get(qn("w:abstractNumId"), "-1")))
+        except ValueError:
+            pass
+    max_num = 0
+    for num in numbering_elm.findall(qn("w:num")):
+        try:
+            max_num = max(max_num, int(num.get(qn("w:numId"), "0")))
+        except ValueError:
+            pass
+    return max_abs + 1, max_num + 1
+
+
+def _insert_abstract_num_element(numbering_elm, abstract_num_elm):
+    """依 OOXML 規範將所有 w:abstractNum 插入於第一個 w:num 之前，避免 Word 開啟時出現修復提示"""
+    first_num = numbering_elm.find(qn("w:num"))
+    if first_num is not None:
+        first_num.addprevious(abstract_num_elm)
+    else:
+        numbering_elm.append(abstract_num_elm)
+
+
+def _build_lvl_xml(
+    ilvl: int,
+    num_fmt: str,
+    lvl_text: str,
+    left_twips: int,
+    hanging_twips: int,
+    bold: bool = False,
+    size_half_pt: int = UNIFIED_FONT_SIZE_HALF_PT,
+) -> str:
+    bold_xml = "<w:b/>" if bold else '<w:b w:val="0"/>'
+    return (
+        f'<w:lvl w:ilvl="{ilvl}">'
+        f'  <w:start w:val="1"/>'
+        f'  <w:numFmt w:val="{num_fmt}"/>'
+        f'  <w:lvlText w:val="{lvl_text}"/>'
+        f'  <w:lvlJc w:val="left"/>'
+        f'  <w:pPr>'
+        f'    <w:tabs><w:tab w:val="num" w:pos="{left_twips}"/></w:tabs>'
+        f'    <w:ind w:left="{left_twips}" w:hanging="{hanging_twips}"/>'
+        f'  </w:pPr>'
+        f'  <w:rPr>'
+        f'    <w:rFonts w:ascii="標楷體" w:eastAsia="標楷體" w:hAnsi="標楷體" w:hint="eastAsia"/>'
+        f'    {bold_xml}'
+        f'    <w:sz w:val="{size_half_pt}"/><w:szCs w:val="{size_half_pt}"/>'
+        f'  </w:rPr>'
+        f'</w:lvl>'
+    )
+
+
+def _register_abstract_numbering(doc: Document, levels_spec: list) -> Optional[int]:
+    """[20261217] 新增原因：於文件建立標準 Word 多層次編號定義 (w:abstractNum)，回傳 abstractNumId"""
+    numbering_elm = _get_numbering_root(doc)
+    if numbering_elm is None:
+        return None
+    next_abs_id, _ = _next_numbering_ids(numbering_elm)
+    lvls_xml = "".join(_build_lvl_xml(*spec) for spec in levels_spec)
+    abstract_xml = (
+        f'<w:abstractNum {nsdecls("w")} w:abstractNumId="{next_abs_id}">'
+        f'  <w:multiLevelType w:val="multilevel"/>'
+        f'  {lvls_xml}'
+        f'</w:abstractNum>'
+    )
+    abstract_elm = parse_xml(abstract_xml)
+    _insert_abstract_num_element(numbering_elm, abstract_elm)
+    return next_abs_id
+
+
+def _create_num_instance(doc: Document, abstract_num_id: Optional[int], restart_levels=(0,)) -> Optional[int]:
+    """[20261217] 新增原因：從指定 abstractNumId 建立獨立 w:num 實例並重設起始編號，確保各大主題下 (一) 與 1. 正確歸零"""
+    if abstract_num_id is None:
+        return None
+    numbering_elm = _get_numbering_root(doc)
+    if numbering_elm is None:
+        return None
+    _, next_num_id = _next_numbering_ids(numbering_elm)
+    overrides_xml = "".join(
+        f'<w:lvlOverride w:ilvl="{lvl}"><w:startOverride w:val="1"/></w:lvlOverride>'
+        for lvl in restart_levels
+    )
+    num_xml = (
+        f'<w:num {nsdecls("w")} w:numId="{next_num_id}">'
+        f'  <w:abstractNumId w:val="{abstract_num_id}"/>'
+        f'  {overrides_xml}'
+        f'</w:num>'
+    )
+    numbering_elm.append(parse_xml(num_xml))
+    return next_num_id
+
+
+def _apply_num_pr(paragraph, num_id: int, ilvl: int):
+    """[20261217] 新增原因：套用 Word 原生編號與懸掛縮排，並清除可能衝突的段落手動縮排"""
+    pPr = paragraph._p.get_or_add_pPr()
+    old_numPr = pPr.find(qn("w:numPr"))
+    if old_numPr is not None:
+        pPr.remove(old_numPr)
+    old_ind = pPr.find(qn("w:ind"))
+    if old_ind is not None:
+        pPr.remove(old_ind)
+    numPr = OxmlElement("w:numPr")
+    ilvl_elm = OxmlElement("w:ilvl")
+    ilvl_elm.set(qn("w:val"), str(ilvl))
+    numId_elm = OxmlElement("w:numId")
+    numId_elm.set(qn("w:val"), str(num_id))
+    numPr.append(ilvl_elm)
+    numPr.append(numId_elm)
+    pPr.append(numPr)
 
 
 def _has_auto_numbering(paragraph) -> bool:
@@ -288,8 +517,204 @@ def _has_auto_numbering(paragraph) -> bool:
 
 
 def _strip_leading_cn_heading_num(title: str) -> str:
-    """[20261217] 新增原因：防呆移除 AI 可能重複帶出的中文大標編號（如 '一、'），避免與自動編號疊加"""
-    return re.sub(r"^[一二三四五六七八九十百]+[、.．]\s*", "", (title or "").strip())
+    """[20261217] 新增原因：防呆移除 AI 可能重複帶出的中文大標編號（如 '一、' 或 '1.'），避免與自動編號疊加"""
+    cleaned = re.sub(r"^[一二三四五六七八九十百]+[、.．]\s*", "", (title or "").strip())
+    cleaned = re.sub(r"^\d+[、.．)\）]\s*", "", cleaned)
+    return cleaned.strip()
+
+
+def _strip_leading_sub_num(title: str) -> str:
+    """[20261217] 新增原因：防呆移除次標題前綴（如 '(一)'、'（一）'、'(1)'），避免與 Word 自動編號重複"""
+    cleaned = re.sub(r"^[（(]\s*[一二三四五六七八九十百\d]+\s*[）)]\s*", "", (title or "").strip())
+    cleaned = re.sub(r"^[一二三四五六七八九十百\d]+[、.．]\s*", "", cleaned)
+    return cleaned.strip()
+
+
+def _strip_leading_item_num(text: str) -> str:
+    """[20261217] 新增原因：防呆移除條目前綴（如 '1.'、'1、'、'• '、'- '），避免與 Word 自動編號重複"""
+    cleaned = re.sub(r"^\d+[.．、)）]\s*", "", (text or "").strip())
+    cleaned = re.sub(r"^[•●▪\-–—]\s+", "", cleaned)
+    return cleaned.strip()
+
+
+def _sanitize_filename_part(text: str, fallback: str = "會議記錄", max_len: int = 60) -> str:
+    """移除檔名不合法字元並限制長度"""
+    cleaned = "".join(c for c in (text or "") if c.isalnum() or c in (" ", "_", "-")).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)[:max_len].strip()
+    return cleaned or fallback
+
+
+def _is_meeting_minutes_file(path: Path) -> bool:
+    """判斷是否為會議紀錄 .docx（排除 Word 暫存檔與 SA 規格書檔案）"""
+    name = path.name
+    if not path.is_file() or path.suffix.lower() != ".docx":
+        return False
+    if name.startswith("~$") or name.startswith("."):
+        return False
+    if re.search(r"_SA_V\d", name, flags=re.IGNORECASE) or "_SA_" in name.upper():
+        return False
+    return True
+
+
+def _extract_docx_subject(docx_path: Path) -> str:
+    """[20261217] 新增原因：讀取既有 v1 Word 檔內的「會議主旨」，供 v2 命名比對是否與 v1 差異過大"""
+    try:
+        doc = Document(docx_path)
+        for p in doc.paragraphs:
+            txt = p.text.strip()
+            m = re.match(r"^會議主旨[：:]\s*(.+)$", txt)
+            if m:
+                return m.group(1).strip()
+        for table in doc.tables:
+            for row in table.rows:
+                seen_tc = set()
+                cells = []
+                for c in row.cells:
+                    if c._tc in seen_tc:
+                        continue
+                    seen_tc.add(c._tc)
+                    cells.append(c.text.strip())
+                for idx, val in enumerate(cells):
+                    if "會議主旨" in val and idx + 1 < len(cells) and cells[idx + 1]:
+                        return cells[idx + 1].strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _extract_subject_from_filename_stem(base_stem: str) -> str:
+    """從檔名主幹擷取主旨片段供相似度比對"""
+    m = re.search(r"會議[記紀]錄[_\-\s]*(.+)$", base_stem)
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    m_legacy = re.search(r"^\d{8}_(?:[^_]+_)?(.+?)_會議[記紀]錄$", base_stem)
+    if m_legacy and m_legacy.group(1).strip():
+        return m_legacy.group(1).strip()
+    # DEFAULT 場次名稱可能帶 HHMM_ 前綴
+    return re.sub(r"^\d{4}_", "", base_stem).strip()
+
+
+def _normalize_subject_for_compare(text: str) -> str:
+    s = (text or "").lower()
+    for token in ("會議紀錄", "會議記錄", "會議", "討論", "紀錄", "記錄"):
+        s = s.replace(token, "")
+    s = re.sub(r"[\s_\-—–:：,，.。()（）【】\[\]「」『』/\\]+", "", s)
+    return s
+
+
+def _subject_similarity(a: str, b: str) -> float:
+    na = _normalize_subject_for_compare(a)
+    nb = _normalize_subject_for_compare(b)
+    if not na or not nb:
+        return 0.0
+    if na in nb or nb in na:
+        return 1.0
+    seq_ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+    set_a, set_b = set(na), set(nb)
+    jaccard = len(set_a & set_b) / len(set_a | set_b) if (set_a | set_b) else 0.0
+    return max(seq_ratio, 0.5 * seq_ratio + 0.5 * jaccard)
+
+
+def _resolve_next_meeting_version_path(
+    out_dir: Path,
+    project_code: str,
+    date_str: str,
+    clean_session: str,
+    meeting_subject: str,
+    similarity_threshold: float = 0.35,
+) -> Path:
+    """
+    [20261217] 新增原因：
+    1. DEFAULT 專案不再使用「預設/DEFAULT」命名，改以 `{會議場次}` 命名（無場次時退回 `{yyyymmdd}_{主旨}`）。
+    2. 其他專案改用 `yyyymmdd{歸屬專案}會議記錄{會議主旨}` 命名。
+    3. 全皆採 `_v1`, `_v2`, ... 遞增版本不覆蓋；若同資料夾已有 v1，先檢視 v1 檔名與檔內主旨，
+       若新主旨與 v1 差異不大（相似度 >= 0.35）則沿用 v1 檔名僅升版號，差異過大才換新檔名。
+    """
+    is_default_proj = (project_code or "").strip().upper() == "DEFAULT"
+    safe_title = _sanitize_filename_part(meeting_subject, fallback="會議記錄")
+    safe_proj = _sanitize_filename_part(project_code, fallback="專案")
+
+    if is_default_proj:
+        new_base_stem = clean_session if clean_session else f"{date_str}_{safe_title}"
+    else:
+        new_base_stem = f"{date_str}{safe_proj}會議記錄{safe_title}"
+
+    # 掃描同資料夾內既有會議紀錄檔案（排除 SA 與暫存檔）
+    existing_docs = [f for f in out_dir.iterdir() if _is_meeting_minutes_file(f)]
+    if not existing_docs:
+        return out_dir / f"{new_base_stem}_v1.docx"
+
+    max_ver = 0
+    v1_file = None
+    for f in sorted(existing_docs, key=lambda p: p.stat().st_mtime):
+        m = re.search(r"_v(\d+)\.docx$", f.name, flags=re.IGNORECASE)
+        if m:
+            ver = int(m.group(1))
+            max_ver = max(max_ver, ver)
+            if ver == 1 and v1_file is None:
+                v1_file = f
+        else:
+            # 舊版未帶 _vN 的檔案視為 v1
+            max_ver = max(max_ver, 1)
+            if v1_file is None:
+                v1_file = f
+
+    if v1_file is None:
+        v1_file = sorted(existing_docs, key=lambda p: p.stat().st_mtime)[0]
+
+    v1_base_stem = re.sub(r"_v\d+$", "", v1_file.stem, flags=re.IGNORECASE)
+    v1_filename_subject = _extract_subject_from_filename_stem(v1_base_stem)
+    v1_doc_subject = _extract_docx_subject(v1_file)
+
+    sim_doc = _subject_similarity(meeting_subject, v1_doc_subject) if v1_doc_subject else 0.0
+    sim_name = _subject_similarity(meeting_subject, v1_filename_subject) if v1_filename_subject else 0.0
+    best_sim = max(sim_doc, sim_name)
+
+    if is_default_proj and clean_session:
+        # DEFAULT 專案以 {會議場次} 為主；僅當 v1 檔內主旨與新主旨差異過大時才改掛新主旨
+        if v1_doc_subject and sim_doc < similarity_threshold:
+            chosen_base_stem = f"{clean_session}_{safe_title}"
+            print(
+                f"   📝 [v1 主旨差異過大，更新檔名] 相似度={sim_doc:.2f}（v1 主旨「{v1_doc_subject}」→ 新主旨「{meeting_subject}」）"
+            )
+        else:
+            chosen_base_stem = v1_base_stem
+            print(f"   📌 [沿用 v1 檔名升版] 相似度={best_sim:.2f}，沿用「{chosen_base_stem}」")
+    else:
+        if best_sim >= similarity_threshold:
+            chosen_base_stem = v1_base_stem
+            print(f"   📌 [沿用 v1 檔名升版] 相似度={best_sim:.2f}（v1 主旨「{v1_doc_subject or v1_filename_subject}」），沿用「{chosen_base_stem}」")
+        else:
+            chosen_base_stem = new_base_stem
+            print(
+                f"   📝 [v1 主旨差異過大，更換檔名] 相似度={best_sim:.2f}（v1 主旨「{v1_doc_subject or v1_filename_subject}」→ 新主旨「{meeting_subject}」）"
+            )
+
+    next_ver = max_ver + 1
+    candidate = out_dir / f"{chosen_base_stem}_v{next_ver}.docx"
+    while candidate.exists():
+        next_ver += 1
+        candidate = out_dir / f"{chosen_base_stem}_v{next_ver}.docx"
+    return candidate
+
+
+# 標準三層編號定義（統一 12pt = 24 half-pt）：一、 (480/480) -> (一) (960/480) -> 1. (1320/360)
+_THREE_LEVEL_SPEC = [
+    (0, "taiwaneseCountingThousand", "%1、", 480, 480, True, UNIFIED_FONT_SIZE_HALF_PT),
+    (1, "taiwaneseCountingThousand", "(%2)", 960, 480, True, UNIFIED_FONT_SIZE_HALF_PT),
+    (2, "decimal", "%3.", 1320, 360, False, UNIFIED_FONT_SIZE_HALF_PT),
+]
+
+# 標準二層編號定義（掛在範本既有 Heading 1「一、」之下，統一 12pt）：(一) (960/480) -> 1. (1320/360)
+_SUB_AND_ITEM_SPEC = [
+    (0, "taiwaneseCountingThousand", "(%1)", 960, 480, True, UNIFIED_FONT_SIZE_HALF_PT),
+    (1, "decimal", "%2.", 1320, 360, False, UNIFIED_FONT_SIZE_HALF_PT),
+]
+
+# 後續待確認事項單層編號定義（統一 12pt，對齊 Heading 1 內文起點 480 twips）：1. (840/360)
+_PENDING_LIST_SPEC = [
+    (0, "decimal", "%1.", 840, 360, False, UNIFIED_FONT_SIZE_HALF_PT),
+]
 
 
 def export_meeting_from_template(
@@ -322,19 +747,18 @@ def export_meeting_from_template(
     out_dir = resolve_session_dir(OUTPUT_BASE or get_outputs_dir(), project_code, date_str, clean_session)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_title = "".join([c for c in data.meeting_subject if c.isalnum() or c in (' ', '_', '-')]).strip() or "會議紀錄"
-    file_prefix = f"{date_str}_{clean_session}" if clean_session else date_str
-    out_path = out_dir / f"{file_prefix}_{safe_title}_會議紀錄.docx"
-
-    # 僅清理「同一場次資料夾」底下重跑產生的舊版會議紀錄，不影響同日其他場次
-    for old_doc in out_dir.glob(f"{file_prefix}_*_會議紀錄.docx"):
-        if old_doc != out_path:
-            try:
-                old_doc.unlink()
-            except Exception:
-                pass
+    # [20261217] 修正原因：DEFAULT 用 {會議場次}、其他用 yyyymmdd{歸屬專案}會議記錄{會議主旨}；若已有 v1 先比對主旨差異，未大幅變動則沿用 v1 檔名升版
+    out_path = _resolve_next_meeting_version_path(
+        out_dir=out_dir,
+        project_code=project_code,
+        date_str=date_str,
+        clean_session=clean_session,
+        meeting_subject=data.meeting_subject,
+    )
 
     doc = Document(template_to_use)
+    # [20261217] 修正原因：統一文件內建樣式字體大小為 12pt（避免 Heading 1 編號殘留 16pt）
+    _normalize_doc_styles_font_12(doc)
 
     replacements = {
         "{{MEETING_SUBJECT}}": data.meeting_subject,
@@ -363,109 +787,214 @@ def export_meeting_from_template(
             txt = p.text.strip()
             if txt.startswith("會議主旨："):
                 p.text = ""
-                set_run_font(p.add_run(f"會議主旨：{data.meeting_subject}"), size_pt=12, bold=True)
+                _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                set_run_font(p.add_run(f"會議主旨：{data.meeting_subject}"), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
             elif txt.startswith("日期時間："):
                 p.text = ""
-                set_run_font(p.add_run(f"日期時間：{data.meeting_datetime}"), size_pt=11)
+                _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                set_run_font(p.add_run(f"日期時間：{data.meeting_datetime}"), size_pt=UNIFIED_FONT_SIZE_PT)
             elif txt.startswith("地點："):
                 p.text = ""
-                set_run_font(p.add_run(f"地點：{data.location}"), size_pt=11)
+                _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                set_run_font(p.add_run(f"地點：{data.location}"), size_pt=UNIFIED_FONT_SIZE_PT)
             elif txt.startswith("出席人員："):
                 p.text = ""
-                set_run_font(p.add_run(f"出席人員：{attendees_str}"), size_pt=11)
+                _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                set_run_font(p.add_run(f"出席人員：{attendees_str}"), size_pt=UNIFIED_FONT_SIZE_PT)
             elif txt.startswith("主席："):
                 p.text = ""
-                set_run_font(p.add_run(f"主席：{data.chairperson}"), size_pt=11)
+                _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                set_run_font(p.add_run(f"主席：{data.chairperson}"), size_pt=UNIFIED_FONT_SIZE_PT)
             elif txt.startswith("記錄："):
                 p.text = ""
-                set_run_font(p.add_run(f"記錄：{data.recorder}"), size_pt=11)
+                _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                set_run_font(p.add_run(f"記錄：{data.recorder}"), size_pt=UNIFIED_FONT_SIZE_PT)
             elif txt.startswith("時間："):
                 p.text = ""
-                set_run_font(p.add_run(f"時間：{data.next_meeting_time}"), size_pt=11)
+                _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                set_run_font(p.add_run(f"時間：{data.next_meeting_time}"), size_pt=UNIFIED_FONT_SIZE_PT)
             elif "會議記錄摘要" in txt or "會議紀錄摘要" in txt:
                 # [20261217] 修正原因：記錄「會議記錄摘要」範例大標位置與樣式，後續直接以各討論大主題取代並移除此範例標題，避免出現兩個「一、」
                 summary_anchor_p = p
             elif "後續待確認事項" in txt:
                 p.text = ""
-                set_run_font(p.add_run("後續待確認事項"), size_pt=12, bold=True)
+                _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                set_run_font(p.add_run("後續待確認事項"), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
                 pending_anchor_p = p
             elif "下次會議" in txt:
                 p.text = ""
-                set_run_font(p.add_run("下次會議"), size_pt=12, bold=True)
+                _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                set_run_font(p.add_run("下次會議"), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
                 next_meeting_p = p
             elif txt in ("標題2", "內文(編號)", "待確認事項"):
                 # 移除範本原本的範例佔位段落
                 p._p.getparent().remove(p._p)
 
-        # [20261217] 修正原因：直接用討論大主題取代「會議記錄摘要」佔位大標，套用範本 Heading 1 自動編號，
-        # 讓第一個討論主題即為「一、」、接續為「二、...」、「後續待確認事項」為倒數第二、「下次會議」為最後一個大標
+        # [20261217] 修正原因：大標、次標題與條目全面使用 Word 原生多層次編號 (w:numPr)、統一 12pt，且每個大主題之間空一行
         if summary_anchor_p is not None:
             heading_style = summary_anchor_p.style
             uses_auto_num = _has_auto_numbering(summary_anchor_p)
             curr = summary_anchor_p._p
 
-            for m_idx, sec in enumerate(data.sections, start=1):
-                clean_main_title = _strip_leading_cn_heading_num(sec.main_title)
-                if uses_auto_num:
-                    heading_text = clean_main_title
+            if uses_auto_num:
+                # 範本大標（Heading 1）已有 Word 自動編號「一、」，底下掛載標準二層編號「(一) -> 1.」
+                sub_abs_id = _register_abstract_numbering(doc, _SUB_AND_ITEM_SPEC)
+                for m_idx, sec in enumerate(data.sections, start=1):
+                    if m_idx > 1:
+                        curr = _insert_blank_paragraph_after(curr, doc)
+                    clean_main_title = _strip_leading_cn_heading_num(sec.main_title)
                     curr = _insert_paragraph_after(
-                        curr, doc, heading_text, bold=True, size_pt=12, style=heading_style
+                        curr, doc, clean_main_title, bold=True, size_pt=UNIFIED_FONT_SIZE_PT, style=heading_style
                     )
-                else:
-                    main_cn = int_to_chinese(m_idx)
-                    curr = _insert_paragraph_after(
-                        curr, doc, f"{main_cn}、{clean_main_title}", left_indent_pt=0, bold=True, size_pt=12
-                    )
+                    # 每個大主題建立獨立 w:num 實例，保證該主題下的次標題一定從 (一) 重新起算
+                    sec_num_id = _create_num_instance(doc, sub_abs_id, restart_levels=(0, 1))
+                    for s_idx, sub in enumerate(sec.sub_sections, start=1):
+                        clean_sub_title = _strip_leading_sub_num(sub.sub_title)
+                        if sec_num_id is not None:
+                            curr = _insert_paragraph_after(
+                                curr, doc, clean_sub_title, bold=True, size_pt=UNIFIED_FONT_SIZE_PT, num_id=sec_num_id, ilvl=0
+                            )
+                        else:
+                            curr = _insert_paragraph_after(
+                                curr, doc, f"({int_to_chinese(s_idx)}) {clean_sub_title}", left_indent_pt=24, bold=True, size_pt=UNIFIED_FONT_SIZE_PT
+                            )
+                        for i_idx, item_text in enumerate(sub.items, start=1):
+                            clean_item = _strip_leading_item_num(item_text)
+                            if sec_num_id is not None:
+                                curr = _insert_paragraph_after(
+                                    curr, doc, clean_item, bold=False, size_pt=UNIFIED_FONT_SIZE_PT, num_id=sec_num_id, ilvl=1
+                                )
+                            else:
+                                curr = _insert_paragraph_after(
+                                    curr, doc, f"{i_idx}. {clean_item}", left_indent_pt=48, bold=False, size_pt=UNIFIED_FONT_SIZE_PT
+                                )
+            else:
+                # 範本大標未啟用自動編號時，整份共用標準三層編號「一、 -> (一) -> 1.」
+                three_abs_id = _register_abstract_numbering(doc, _THREE_LEVEL_SPEC)
+                main_num_id = _create_num_instance(doc, three_abs_id, restart_levels=(0, 1, 2))
+                for m_idx, sec in enumerate(data.sections, start=1):
+                    if m_idx > 1:
+                        curr = _insert_blank_paragraph_after(curr, doc)
+                    clean_main_title = _strip_leading_cn_heading_num(sec.main_title)
+                    if main_num_id is not None:
+                        curr = _insert_paragraph_after(
+                            curr, doc, clean_main_title, bold=True, size_pt=UNIFIED_FONT_SIZE_PT, num_id=main_num_id, ilvl=0
+                        )
+                    else:
+                        curr = _insert_paragraph_after(
+                            curr, doc, f"{int_to_chinese(m_idx)}、{clean_main_title}", left_indent_pt=0, bold=True, size_pt=UNIFIED_FONT_SIZE_PT
+                        )
+                    for s_idx, sub in enumerate(sec.sub_sections, start=1):
+                        clean_sub_title = _strip_leading_sub_num(sub.sub_title)
+                        if main_num_id is not None:
+                            curr = _insert_paragraph_after(
+                                curr, doc, clean_sub_title, bold=True, size_pt=UNIFIED_FONT_SIZE_PT, num_id=main_num_id, ilvl=1
+                            )
+                        else:
+                            curr = _insert_paragraph_after(
+                                curr, doc, f"({int_to_chinese(s_idx)}) {clean_sub_title}", left_indent_pt=24, bold=True, size_pt=UNIFIED_FONT_SIZE_PT
+                            )
+                        for i_idx, item_text in enumerate(sub.items, start=1):
+                            clean_item = _strip_leading_item_num(item_text)
+                            if main_num_id is not None:
+                                curr = _insert_paragraph_after(
+                                    curr, doc, clean_item, bold=False, size_pt=UNIFIED_FONT_SIZE_PT, num_id=main_num_id, ilvl=2
+                                )
+                            else:
+                                curr = _insert_paragraph_after(
+                                    curr, doc, f"{i_idx}. {clean_item}", left_indent_pt=48, bold=False, size_pt=UNIFIED_FONT_SIZE_PT
+                                )
 
-                for s_idx, sub in enumerate(sec.sub_sections, start=1):
-                    sub_cn = int_to_chinese(s_idx)
-                    curr = _insert_paragraph_after(curr, doc, f"({sub_cn}) {sub.sub_title}", left_indent_pt=12, bold=True, size_pt=11)
-                    for i_idx, item_text in enumerate(sub.items, start=1):
-                        curr = _insert_paragraph_after(curr, doc, f"{i_idx}. {item_text}", left_indent_pt=24, bold=False, size_pt=11)
+                # 將「後續待確認事項」與「下次會議」納入同一個三層編號序列的 ilvl=0，自動延續大標編號
+                next_idx = len(data.sections) + 1
+                if pending_anchor_p is not None:
+                    pending_anchor_p.text = ""
+                    _set_paragraph_mark_font(pending_anchor_p, size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                    if main_num_id is not None:
+                        _apply_num_pr(pending_anchor_p, main_num_id, 0)
+                        set_run_font(pending_anchor_p.add_run("後續待確認事項"), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                    else:
+                        set_run_font(
+                            pending_anchor_p.add_run(f"{int_to_chinese(next_idx)}、後續待確認事項"),
+                            size_pt=UNIFIED_FONT_SIZE_PT,
+                            bold=True,
+                        )
+                    next_idx += 1
+                if next_meeting_p is not None:
+                    next_meeting_p.text = ""
+                    _set_paragraph_mark_font(next_meeting_p, size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                    if main_num_id is not None:
+                        _apply_num_pr(next_meeting_p, main_num_id, 0)
+                        set_run_font(next_meeting_p.add_run("下次會議"), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                    else:
+                        set_run_font(
+                            next_meeting_p.add_run(f"{int_to_chinese(next_idx)}、下次會議"),
+                            size_pt=UNIFIED_FONT_SIZE_PT,
+                            bold=True,
+                        )
+
+            # 最後一個討論大主題與「後續待確認事項」之間空一行
+            if data.sections and (pending_anchor_p is not None or next_meeting_p is not None):
+                curr = _insert_blank_paragraph_after(curr, doc)
 
             # 移除原本不需要的「會議記錄摘要」佔位大標段落
             summary_anchor_p._p.getparent().remove(summary_anchor_p._p)
 
-            # 若自訂範本未使用 Word 自動編號，則手動替「後續待確認事項」與「下次會議」接續補上中文大標編號
-            if not uses_auto_num:
-                next_idx = len(data.sections) + 1
-                if pending_anchor_p is not None:
-                    pending_anchor_p.text = ""
-                    set_run_font(
-                        pending_anchor_p.add_run(f"{int_to_chinese(next_idx)}、後續待確認事項"),
-                        size_pt=12,
-                        bold=True,
-                    )
-                    next_idx += 1
-                if next_meeting_p is not None:
-                    next_meeting_p.text = ""
-                    set_run_font(
-                        next_meeting_p.add_run(f"{int_to_chinese(next_idx)}、下次會議"),
-                        size_pt=12,
-                        bold=True,
-                    )
-
-        # 插入後續待確認事項
+        # 插入後續待確認事項（使用 Word 原生編號 1. 2. 3. 並對齊大標內文起點，統一 12pt）
         if pending_anchor_p is not None:
             curr = pending_anchor_p._p
-            pendings = data.pending_items if data.pending_items else ["無額外待確認事項。"]
-            for idx, item_txt in enumerate(pendings, start=1):
-                curr = _insert_paragraph_after(curr, doc, f"{idx}. {item_txt}", left_indent_pt=12, bold=False, size_pt=11)
+            if data.pending_items:
+                pending_abs_id = _register_abstract_numbering(doc, _PENDING_LIST_SPEC)
+                pending_num_id = _create_num_instance(doc, pending_abs_id, restart_levels=(0,))
+                for idx, item_txt in enumerate(data.pending_items, start=1):
+                    clean_item = _strip_leading_item_num(item_txt)
+                    if pending_num_id is not None:
+                        curr = _insert_paragraph_after(
+                            curr, doc, clean_item, bold=False, size_pt=UNIFIED_FONT_SIZE_PT, num_id=pending_num_id, ilvl=0
+                        )
+                    else:
+                        curr = _insert_paragraph_after(
+                            curr, doc, f"{idx}. {clean_item}", left_indent_pt=24, bold=False, size_pt=UNIFIED_FONT_SIZE_PT
+                        )
+            else:
+                curr = _insert_paragraph_after(
+                    curr, doc, "無額外待確認事項。", left_indent_pt=24, bold=False, size_pt=UNIFIED_FONT_SIZE_PT
+                )
+            # 「後續待確認事項」與「下次會議」之間空一行
+            if next_meeting_p is not None:
+                curr = _insert_blank_paragraph_after(curr, doc)
 
     else:
-        # ===== 模式 B：專案專屬表格/段落佔位符模式 =====
+        # ===== 模式 B：專案專屬表格/段落佔位符模式（同步改用 Word 原生三層編號、12pt 字體與大主題空行） =====
+        mode_b_abs_id = _register_abstract_numbering(doc, _THREE_LEVEL_SPEC)
+        mode_b_pending_abs_id = _register_abstract_numbering(doc, _PENDING_LIST_SPEC)
+
         for p in list(doc.paragraphs):
             if "{{大主題名稱}}" in p.text:
-                p.text = ""
+                block_num_id = _create_num_instance(doc, mode_b_abs_id, restart_levels=(0, 1, 2))
                 curr = p._p
                 for m_idx, sec in enumerate(data.sections, start=1):
-                    main_cn = int_to_chinese(m_idx)
-                    curr = _insert_paragraph_after(curr, doc, f"{main_cn}、{sec.main_title}", left_indent_pt=0, bold=True, size_pt=11)
+                    if m_idx > 1:
+                        curr = _insert_blank_paragraph_after(curr, doc)
+                    clean_main = _strip_leading_cn_heading_num(sec.main_title)
+                    if block_num_id is not None:
+                        curr = _insert_paragraph_after(curr, doc, clean_main, bold=True, size_pt=UNIFIED_FONT_SIZE_PT, num_id=block_num_id, ilvl=0)
+                    else:
+                        curr = _insert_paragraph_after(curr, doc, f"{int_to_chinese(m_idx)}、{clean_main}", left_indent_pt=0, bold=True, size_pt=UNIFIED_FONT_SIZE_PT)
                     for s_idx, sub in enumerate(sec.sub_sections, start=1):
-                        sub_cn = int_to_chinese(s_idx)
-                        curr = _insert_paragraph_after(curr, doc, f"({sub_cn}) {sub.sub_title}", left_indent_pt=12, bold=True, size_pt=11)
+                        clean_sub = _strip_leading_sub_num(sub.sub_title)
+                        if block_num_id is not None:
+                            curr = _insert_paragraph_after(curr, doc, clean_sub, bold=True, size_pt=UNIFIED_FONT_SIZE_PT, num_id=block_num_id, ilvl=1)
+                        else:
+                            curr = _insert_paragraph_after(curr, doc, f"({int_to_chinese(s_idx)}) {clean_sub}", left_indent_pt=24, bold=True, size_pt=UNIFIED_FONT_SIZE_PT)
                         for i_idx, item_text in enumerate(sub.items, start=1):
-                            curr = _insert_paragraph_after(curr, doc, f"{i_idx}. {item_text}", left_indent_pt=24, bold=False, size_pt=11)
+                            clean_item = _strip_leading_item_num(item_text)
+                            if block_num_id is not None:
+                                curr = _insert_paragraph_after(curr, doc, clean_item, bold=False, size_pt=UNIFIED_FONT_SIZE_PT, num_id=block_num_id, ilvl=2)
+                            else:
+                                curr = _insert_paragraph_after(curr, doc, f"{i_idx}. {clean_item}", left_indent_pt=48, bold=False, size_pt=UNIFIED_FONT_SIZE_PT)
+                # 移除原本空白的佔位段落，避免上方留下多餘空行
+                p._p.getparent().remove(p._p)
             else:
                 orig = p.text
                 new_t = orig
@@ -474,7 +1003,8 @@ def export_meeting_from_template(
                         new_t = new_t.replace(k, v)
                 if new_t != orig:
                     p.text = ""
-                    set_run_font(p.add_run(new_t), size_pt=11)
+                    _set_paragraph_mark_font(p, size_pt=UNIFIED_FONT_SIZE_PT)
+                    set_run_font(p.add_run(new_t), size_pt=UNIFIED_FONT_SIZE_PT)
 
         visited_cells = set()
         for table in doc.tables:
@@ -486,30 +1016,90 @@ def export_meeting_from_template(
 
                     if "{{大主題名稱}}" in cell.text:
                         cell.text = ""
+                        cell_num_id = _create_num_instance(doc, mode_b_abs_id, restart_levels=(0, 1, 2))
                         first_paragraph = True
                         for m_idx, sec in enumerate(data.sections, start=1):
-                            main_cn = int_to_chinese(m_idx)
+                            if m_idx > 1:
+                                p_blank = cell.add_paragraph()
+                                p_blank.paragraph_format.space_before = Pt(0)
+                                p_blank.paragraph_format.space_after = Pt(0)
+                                _set_paragraph_mark_font(p_blank, size_pt=UNIFIED_FONT_SIZE_PT)
+                            clean_main = _strip_leading_cn_heading_num(sec.main_title)
                             p_main = cell.paragraphs[0] if first_paragraph else cell.add_paragraph()
                             first_paragraph = False
-                            p_main.paragraph_format.space_before = Pt(6)
+                            p_main.paragraph_format.space_before = Pt(2)
                             p_main.paragraph_format.space_after = Pt(2)
-                            set_run_font(p_main.add_run(f"{main_cn}、{sec.main_title}"), size_pt=11, bold=True)
+                            _set_paragraph_mark_font(p_main, size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                            if cell_num_id is not None:
+                                _apply_num_pr(p_main, cell_num_id, 0)
+                                set_run_font(p_main.add_run(clean_main), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                            else:
+                                set_run_font(p_main.add_run(f"{int_to_chinese(m_idx)}、{clean_main}"), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
 
                             for s_idx, sub in enumerate(sec.sub_sections, start=1):
-                                sub_cn = int_to_chinese(s_idx)
+                                clean_sub = _strip_leading_sub_num(sub.sub_title)
                                 p_sub = cell.add_paragraph()
-                                p_sub.paragraph_format.left_indent = Pt(12)
+                                p_sub.paragraph_format.space_before = Pt(2)
                                 p_sub.paragraph_format.space_after = Pt(2)
-                                set_run_font(p_sub.add_run(f"({sub_cn}) {sub.sub_title}"), size_pt=11, bold=True)
+                                _set_paragraph_mark_font(p_sub, size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                                if cell_num_id is not None:
+                                    _apply_num_pr(p_sub, cell_num_id, 1)
+                                    set_run_font(p_sub.add_run(clean_sub), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                                else:
+                                    p_sub.paragraph_format.left_indent = Pt(24)
+                                    set_run_font(p_sub.add_run(f"({int_to_chinese(s_idx)}) {clean_sub}"), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
 
                                 for i_idx, item_text in enumerate(sub.items, start=1):
+                                    clean_item = _strip_leading_item_num(item_text)
                                     p_item = cell.add_paragraph()
-                                    p_item.paragraph_format.left_indent = Pt(24)
+                                    p_item.paragraph_format.space_before = Pt(1)
                                     p_item.paragraph_format.space_after = Pt(2)
-                                    set_run_font(p_item.add_run(f"{i_idx}. {item_text}"), size_pt=11, bold=False)
+                                    _set_paragraph_mark_font(p_item, size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                                    if cell_num_id is not None:
+                                        _apply_num_pr(p_item, cell_num_id, 2)
+                                        set_run_font(p_item.add_run(clean_item), size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                                    else:
+                                        p_item.paragraph_format.left_indent = Pt(48)
+                                        set_run_font(p_item.add_run(f"{i_idx}. {clean_item}"), size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+
+                        # 模式 B 儲存格內同步補上「後續待確認事項」大主題（與前一大主題空一行）
+                        if data.pending_items:
+                            if not first_paragraph:
+                                p_blank = cell.add_paragraph()
+                                p_blank.paragraph_format.space_before = Pt(0)
+                                p_blank.paragraph_format.space_after = Pt(0)
+                                _set_paragraph_mark_font(p_blank, size_pt=UNIFIED_FONT_SIZE_PT)
+                            p_pend_hdr = cell.paragraphs[0] if first_paragraph else cell.add_paragraph()
+                            first_paragraph = False
+                            p_pend_hdr.paragraph_format.space_before = Pt(2)
+                            p_pend_hdr.paragraph_format.space_after = Pt(2)
+                            _set_paragraph_mark_font(p_pend_hdr, size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                            if cell_num_id is not None:
+                                _apply_num_pr(p_pend_hdr, cell_num_id, 0)
+                                set_run_font(p_pend_hdr.add_run("後續待確認事項"), size_pt=UNIFIED_FONT_SIZE_PT, bold=True)
+                            else:
+                                set_run_font(
+                                    p_pend_hdr.add_run(f"{int_to_chinese(len(data.sections) + 1)}、後續待確認事項"),
+                                    size_pt=UNIFIED_FONT_SIZE_PT,
+                                    bold=True,
+                                )
+                            cell_pend_num_id = _create_num_instance(doc, mode_b_pending_abs_id, restart_levels=(0,))
+                            for idx, item_txt in enumerate(data.pending_items, start=1):
+                                clean_item = _strip_leading_item_num(item_txt)
+                                p_pi = cell.add_paragraph()
+                                p_pi.paragraph_format.space_before = Pt(1)
+                                p_pi.paragraph_format.space_after = Pt(2)
+                                _set_paragraph_mark_font(p_pi, size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                                if cell_pend_num_id is not None:
+                                    _apply_num_pr(p_pi, cell_pend_num_id, 0)
+                                    set_run_font(p_pi.add_run(clean_item), size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
+                                else:
+                                    p_pi.paragraph_format.left_indent = Pt(24)
+                                    set_run_font(p_pi.add_run(f"{idx}. {clean_item}"), size_pt=UNIFIED_FONT_SIZE_PT, bold=False)
                     else:
                         replace_cell_placeholders(cell, replacements)
 
+    _enforce_all_runs_font_12(doc)
     doc.save(out_path)
     print(f"✅ [會議紀錄完成] {out_path}")
     return out_path

@@ -9,6 +9,7 @@ from llm_provider import transcribe_audio_unified
 # [20261216] 新增原因：改由 storage_config 動態讀取 NAS/本機逐字稿路徑，並於轉錄成功後自動將音檔上雲 Google Drive 與清理本機檔
 from storage_config import BASE_DIR, get_recordings_dir, get_transcripts_dir
 from gdrive_storage import offload_audio_to_gdrive
+from prompt_loader import load_prompt
 
 load_dotenv()
 
@@ -19,7 +20,7 @@ TRANSCRIPT_BASE_DIR = get_transcripts_dir()
 WATCH_DIR.mkdir(parents=True, exist_ok=True)
 TRANSCRIPT_BASE_DIR.mkdir(parents=True, exist_ok=True)
 
-TRANSCRIBE_PROMPT = """
+DEFAULT_TRANSCRIBE_PROMPT = """
 你是一位專業的台灣軟體開發與系統分析會議紀錄員。請將這段會議錄音完整、逐字轉錄為「台灣繁體中文」逐字稿。
 
 ### 轉錄規範：
@@ -28,6 +29,14 @@ TRANSCRIBE_PROMPT = """
 3. **忠實還原不擅自刪減：** 僅需適度移除無意義的口頭禪（如「呃、那個、就是說」），保留所有討論細節、數據條件、例外狀況與決議內容。
 4. **純粹輸出逐字稿：** 不要加上開場白或結語，直接從第一句對話開始輸出。
 """
+
+
+def get_transcribe_prompt() -> str:
+    """動態由 prompts/transcribe_gemini.md 讀取語音轉錄 Prompt"""
+    return load_prompt("transcribe_gemini.md", fallback=DEFAULT_TRANSCRIBE_PROMPT)
+
+
+TRANSCRIBE_PROMPT = get_transcribe_prompt()
 
 
 def get_project_provider(project_code: str):
@@ -126,7 +135,7 @@ def transcribe_audio_file(audio_path: str, provider: str = None) -> str:
         return ""
 
     try:
-        transcript_text = transcribe_audio_unified(audio_path, TRANSCRIBE_PROMPT, provider=active_provider)
+        transcript_text = transcribe_audio_unified(audio_path, get_transcribe_prompt(), provider=active_provider)
         if not transcript_text or not transcript_text.strip():
             raise RuntimeError("AI 回傳空白逐字稿，為保護資料已中止寫入與上雲刪除")
         output_txt_path.write_text(transcript_text, encoding="utf-8")

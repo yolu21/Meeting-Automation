@@ -14,6 +14,7 @@ from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn, nsdecls
 from llm_provider import generate_structured_unified
+from prompt_loader import render_prompt
 # [20261216] 新增原因：改由 storage_config 動態取得文件根目錄，使 SA 規格書與 sa_workspace 支援即時存至 NAS 路徑
 from storage_config import (
     BASE_DIR,
@@ -162,18 +163,17 @@ def find_matching_workspace_file(folder: Path, form_name: str) -> Optional[Path]
 
 def detect_discussed_forms(transcript_text: str, notes_text: str, provider: str = None, model_spec: str = None) -> List[str]:
     """第一步：先識別本次會議討論了哪幾張 BPM 表單"""
-    prompt = f"""
-請閱讀以下【手打會議筆記】與【會議逐字稿】，列出本次會議中有明確討論需求、欄位、畫面或流程的所有「BPM 電子表單名稱」。
-- 若只討論一張表單，請回傳單一元素的清單（例如 `["採購申請單"]`）。
-- 若討論多張表單，請分別列出（例如 `["出差申請單", "出差旅費報銷單"]`）。
-- 若本次會議純屬系統環境維護或完全未討論具體表單規格，請回傳空清單 `[]`。
-
-【手打筆記】：
-{notes_text if notes_text else "無"}
-
-【會議逐字稿】：
-{transcript_text[:80000]}
-"""
+    prompt = render_prompt(
+        "sa_detect_forms.md",
+        variables={
+            "notes_text": notes_text if notes_text else "無",
+            "transcript_text": transcript_text[:80000],
+        },
+        fallback=(
+            "請閱讀以下筆記與逐字稿，列出本次會議中有明確討論規格的 BPM 電子表單名稱清單。\n\n"
+            "【手打筆記】：\n{{notes_text}}\n\n【會議逐字稿】：\n{{transcript_text}}"
+        ),
+    )
     result = generate_structured_unified(
         prompt=prompt,
         response_schema=DetectedFormsList,
@@ -201,52 +201,47 @@ def generate_or_update_form_sa(
     fallback_company = (default_company_name or DEFAULT_COMPANY_NAME).strip() or "待確認"
 
     if existing_sa_text:
-        mode_instruction = f"""
-### 執行模式：【既有 SA 增量更新模式】
-系統已找到此表單的「目前最新版 SA 文件」。請嚴格遵守以下改版規則：
-1. **完整繼承既有規格：** 原本最新版 SA 中已定義的所有 M表欄位、D表欄位、畫面操作說明、簽核流程與腳本，**凡是本次會議沒有提到要修改或刪除的，必須 100% 完整保留，絕不可擅自精簡或遺漏！**
-2. **精準套用本次會議異動：** 僅針對本次會議討論中明確提出「新增欄位、修改型別/長度/邏輯、刪除欄位或調整簽核關卡」的部分進行更新。
-3. **版本號自動遞增：** 讀取舊版號（例如 V0.1），將本次版號遞增為下一版（例如 V0.2），保留所有歷史 `version_history` 紀錄，並在最後新增一筆日期為 `{formatted_date}` 的改版說明，明確條列本次新增/修改/刪除的項目。
-
-【目前最新版 SA 文件內容】：
-{existing_sa_text}
-"""
+        mode_instruction = render_prompt(
+            "sa_mode_update.md",
+            variables={
+                "formatted_date": formatted_date,
+                "existing_sa_text": existing_sa_text,
+            },
+            fallback="### 執行模式：【既有 SA 增量更新模式】（日期：{{formatted_date}}）\n\n{{existing_sa_text}}",
+        )
     elif raw_paper_text:
-        mode_instruction = f"""
-### 執行模式：【初版建立模式（融合原始紙本 Word ＋ 會議討論）】
-系統已找到此表單的「原始紙本 Word 申請單」。請嚴格遵守以下建檔規則：
-1. **從紙本萃取初版 Schema：** 仔細分析紙本表格中的每一個填寫欄位（通常左側或上方為欄位標籤、右側或下方為空白填寫格）以及底下的明細表格，將它們全數轉化為標準 SQL Server 欄位（`m_custom_fields` 與 `d_tables`）。
-2. **補齊代碼與名稱成對欄位：** 紙本上的下拉選單、部門、人員、廠商等欄位，在 BPM 資料庫中務必成對建立代碼欄位（如 `VendorCode`）與名稱欄位（如 `VendorName`）。
-3. **套用會議討論邏輯：** 將本次會議中針對這些欄位討論的必填條件、計算公式、DPS 查詢與簽核關卡填入對應備註與章節。
-4. **版號設為 V0.1：** 建立第一筆日期為 `{formatted_date}` 的初版紀錄。
-
-【原始紙本 Word 表單解析內容】：
-{raw_paper_text}
-"""
+        mode_instruction = render_prompt(
+            "sa_mode_raw_paper.md",
+            variables={
+                "formatted_date": formatted_date,
+                "raw_paper_text": raw_paper_text,
+            },
+            fallback="### 執行模式：【初版建立模式（融合原始紙本 Word）】（日期：{{formatted_date}}）\n\n{{raw_paper_text}}",
+        )
     else:
-        mode_instruction = f"""
-### 執行模式：【初版建立模式（純依會議紀錄與手打筆記）】
-目前無既有 SA 也無原始紙本 Word，請完全依據本次會議紀錄與手打筆記，為【{form_name}】建立完整的 V0.1 初版 SA 規格（日期：{formatted_date}）。
-"""
+        mode_instruction = render_prompt(
+            "sa_mode_from_scratch.md",
+            variables={
+                "form_name": form_name,
+                "formatted_date": formatted_date,
+            },
+            fallback="### 執行模式：【初版建立模式（純依會議紀錄與手打筆記）】\n為【{{form_name}}】建立 V0.1 初版 SA（日期：{{formatted_date}}）。",
+        )
 
-    prompt = f"""
-你是一位精通 NewType FSe7en (BPMPro) 與 SQL Server 的資深系統分析師（SA）。
-請為表單【{form_name}】產出完整的結構化 SA 規格資料。
-
-{mode_instruction}
-
-### 共通技術規範：
-1. **預設公司名稱：** 若會議內容與既有文件皆未提及公司名稱，請於 `company_name` 填入「{fallback_company}」。
-2. **SQL Server 型別標準：** 統一使用 `Nvarchar(50)`、`Nvarchar(200)`、`Nvarchar(MAX)`、`Int`、`Decimal(18,2)`、`Datetime`、`Bit`。
-3. **排除固定系統欄位：** `m_custom_fields` 只需列出本表單專屬的業務欄位，**不要重複輸出**系統預設的 10 個欄位（`ApplicationDocNo`, `FillerID`, `FillerName`, `ApplicantDateTime`, `ApplicantID`, `ApplicantName`, `ApplicantDept`, `ApplicantDeptName`, `CompanyCode`, `CompanyName`），因為 Word 範本中已經內建這 10 個固定欄位。
-4. **嚴禁幻覺與跨表單污染：** 僅輸出屬於【{form_name}】的規格，若某項 DPS 或 JS 未在會議或舊版中提及，請勿填入其他無關表單的範例程式。
-
-【本次手打會議筆記】：
-{notes_text if notes_text else "（無手打筆記）"}
-
-【本次會議逐字稿】：
-{transcript_text}
-"""
+    prompt = render_prompt(
+        "sa_spec_main.md",
+        variables={
+            "form_name": form_name,
+            "mode_instruction": mode_instruction,
+            "fallback_company": fallback_company,
+            "notes_text": notes_text if notes_text else "（無手打筆記）",
+            "transcript_text": transcript_text,
+        },
+        fallback=(
+            "請為表單【{{form_name}}】產出完整結構化 SA 規格資料（預設公司：{{fallback_company}}）。\n\n"
+            "{{mode_instruction}}\n\n【本次手打會議筆記】：\n{{notes_text}}\n\n【本次會議逐字稿】：\n{{transcript_text}}"
+        ),
+    )
 
     print(f"   ⏳ 正在為【{form_name}】生成結構化 SA 規格...")
     return generate_structured_unified(
@@ -681,7 +676,14 @@ def run_daily_sa_generation(
 
                 safe_form_name = "".join([c for c in sa_spec.form_name if c.isalnum() or c in ('_', '-')]).strip() or form_name
 
-                out_file = session_out_dir / f"{file_prefix}_{safe_form_name}_SA_{sa_spec.version}.docx"
+                # [20261217] 修正原因：若同場次已存在同版號 SA 輸出檔，改以 _v2、_v3... 遞增保留，不覆蓋既有檔案
+                base_out_stem = f"{file_prefix}_{safe_form_name}_SA_{sa_spec.version}"
+                out_file = session_out_dir / f"{base_out_stem}.docx"
+                if out_file.exists():
+                    ver_idx = 2
+                    while (session_out_dir / f"{base_out_stem}_v{ver_idx}.docx").exists():
+                        ver_idx += 1
+                    out_file = session_out_dir / f"{base_out_stem}_v{ver_idx}.docx"
                 export_sa_docx(sa_spec, sa_template_path, out_file)
                 print(f"     ✅ [當日產出完成] {out_file}")
 

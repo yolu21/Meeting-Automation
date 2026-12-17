@@ -983,9 +983,34 @@ def api_trigger_gdrive_cleanup(retention_days: int = Form(None)):
         raise HTTPException(status_code=500, detail=f"清理失敗：{e}")
 
 
+def _classify_output_docx(filename: str) -> tuple:
+    """[20261217] 新增原因：區分產出檔屬於「會議紀錄 (meeting)」或「SA 規格書 (sa)」，並解析版號供前端置頂排序與徽章顯示"""
+    m_sa = re.search(r"_SA_V(\d+)(?:\.(\d+))?(?:_v(\d+))?\.docx$", filename, flags=re.IGNORECASE)
+    if m_sa:
+        major = int(m_sa.group(1))
+        minor = int(m_sa.group(2) or 0)
+        sub = int(m_sa.group(3) or 1)
+        label = f"V{major}.{minor}" + (f"_v{sub}" if m_sa.group(3) else "")
+        return "sa", major * 10000 + minor * 100 + sub, label
+    if "_SA_" in filename.upper() or filename.upper().endswith("_SA.DOCX"):
+        return "sa", 0, "SA"
+
+    m_ver = re.search(r"_v(\d+)\.docx$", filename, flags=re.IGNORECASE)
+    if m_ver:
+        ver_num = int(m_ver.group(1))
+        return "meeting", ver_num, f"v{ver_num}"
+    return "meeting", 0, ""
+
+
 @app.get("/api/outputs")
-def list_outputs():
-    # [20261217] 修正原因：依最新修改時間 (mtime_ts) 由新到舊排序專案、日期與檔案，並同時掃描舊版平鋪與多場次子資料夾的 .docx
+def list_outputs(date_query: str = "", keyword: str = ""):
+    # [20261217] 修正原因：
+    # 1. 支援依會議日期（date_query）與場次／檔名關鍵字（keyword）跨全歷史搜尋，不限最近 3 個日期。
+    # 2. 回傳 doc_type (meeting/sa)、version_num 與 version_label，讓前端於各日期內分出「會議紀錄（依場次、最新版置頂）」與「SA 規格書」區塊。
+    clean_date_q = re.sub(r"[^0-9]", "", (date_query or "").strip())
+    clean_kw = (keyword or "").strip().lower()
+    is_searching = bool(clean_date_q or clean_kw)
+
     project_entries = []
     out_root = _out_base()
     if out_root.exists():
@@ -997,38 +1022,57 @@ def list_outputs():
             for date_dir in sorted(proj_dir.iterdir(), key=lambda d: d.name, reverse=True):
                 if not date_dir.is_dir():
                     continue
+                if clean_date_q:
+                    if len(clean_date_q) == 8 and date_dir.name != clean_date_q:
+                        continue
+                    if len(clean_date_q) != 8 and clean_date_q not in date_dir.name:
+                        continue
+
                 files_list = []
-                # 1. 掃描舊版直接放在 YYYYMMDD 根目錄的 .docx
-                for docx_file in date_dir.glob("*.docx"):
+
+                def _collect_docx(docx_file: Path, session_name: str):
+                    nonlocal proj_latest_ts
+                    if docx_file.name.startswith(("~$", ".")):
+                        return
+                    if clean_kw:
+                        # 僅比對場次名稱與檔案名稱，避免命中專案名導致無關檔案全部出現
+                        haystack = f"{session_name} {docx_file.name}".lower()
+                        if clean_kw not in haystack:
+                            return
                     mtime_ts = docx_file.stat().st_mtime
                     if mtime_ts > proj_latest_ts:
                         proj_latest_ts = mtime_ts
+                    doc_type, ver_num, ver_label = _classify_output_docx(docx_file.name)
+                    rel_path = (
+                        f"{proj_dir.name}/{date_dir.name}/{session_name}/{docx_file.name}"
+                        if session_name
+                        else f"{proj_dir.name}/{date_dir.name}/{docx_file.name}"
+                    )
                     files_list.append({
                         "name": docx_file.name,
-                        "session": "",
-                        "rel_path": f"{proj_dir.name}/{date_dir.name}/{docx_file.name}",
+                        "session": session_name,
+                        "doc_type": doc_type,
+                        "version_num": ver_num,
+                        "version_label": ver_label,
+                        "rel_path": rel_path,
                         "mtime": datetime.datetime.fromtimestamp(mtime_ts).strftime("%Y-%m-%d %H:%M"),
                         "mtime_ts": mtime_ts,
                     })
+
+                # 1. 掃描舊版直接放在 YYYYMMDD 根目錄的 .docx
+                for docx_file in date_dir.glob("*.docx"):
+                    _collect_docx(docx_file, "")
                 # 2. 掃描同日多場次子資料夾 YYYYMMDD/<session_id>/*.docx
                 for session_dir in date_dir.iterdir():
                     if not session_dir.is_dir() or session_dir.name.startswith("."):
                         continue
                     for docx_file in session_dir.glob("*.docx"):
-                        mtime_ts = docx_file.stat().st_mtime
-                        if mtime_ts > proj_latest_ts:
-                            proj_latest_ts = mtime_ts
-                        files_list.append({
-                            "name": docx_file.name,
-                            "session": session_dir.name,
-                            "rel_path": f"{proj_dir.name}/{date_dir.name}/{session_dir.name}/{docx_file.name}",
-                            "mtime": datetime.datetime.fromtimestamp(mtime_ts).strftime("%Y-%m-%d %H:%M"),
-                            "mtime_ts": mtime_ts,
-                        })
-                files_list.sort(key=lambda x: x["mtime_ts"], reverse=True)
+                        _collect_docx(docx_file, session_dir.name)
+
+                files_list.sort(key=lambda x: (x["version_num"], x["mtime_ts"]), reverse=True)
                 if files_list:
                     dates_dict[date_dir.name] = files_list
-                    if len(dates_dict) >= 3:
+                    if not is_searching and len(dates_dict) >= 3:
                         break
             if dates_dict:
                 project_entries.append((proj_latest_ts, proj_dir.name, dates_dict))

@@ -1,11 +1,62 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Flowmate</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("flowmate_theme");
+          if (t === "dark" || t === "light") {
+            document.documentElement.setAttribute("data-theme", t);
+          }
+        } catch (e) {}
+      })();
+    </script>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
+      :root,
+      html[data-theme="light"] {
+        color-scheme: light;
+        --fm-bg-page: #f8fafc;
+        --fm-bg-surface: #ffffff;
+        --fm-bg-subtle: #f1f5f9;
+        --fm-bg-muted: #f8fafc;
+        --fm-bg-hover: #e2e8f0;
+        --fm-border: #e2e8f0;
+        --fm-border-subtle: #f1f5f9;
+        --fm-border-input: #cbd5e1;
+        --fm-text-primary: #0f172a;
+        --fm-text-body: #1e293b;
+        --fm-text-secondary: #475569;
+        --fm-text-muted: #64748b;
+        --fm-accent: #2563eb;
+        --fm-accent-soft: #eff6ff;
+        --fm-accent-text: #1d4ed8;
+        --fm-accent-border: #bfdbfe;
+      }
+
+      html[data-theme="dark"] {
+        color-scheme: dark;
+        --fm-bg-page: #0f172a;
+        --fm-bg-surface: #1e293b;
+        --fm-bg-subtle: #0b1220;
+        --fm-bg-muted: #162033;
+        --fm-bg-hover: #334155;
+        --fm-border: #334155;
+        --fm-border-subtle: #263449;
+        --fm-border-input: #475569;
+        --fm-text-primary: #f8fafc;
+        --fm-text-body: #e2e8f0;
+        --fm-text-secondary: #cbd5e1;
+        --fm-text-muted: #94a3b8;
+        --fm-accent: #3b82f6;
+        --fm-accent-soft: rgba(59, 130, 246, 0.18);
+        --fm-accent-text: #93c5fd;
+        --fm-accent-border: rgba(59, 130, 246, 0.35);
+      }
+
       html {
         scroll-behavior: smooth;
       }
@@ -13,6 +64,188 @@
         font-family:
           -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei",
           sans-serif;
+        transition:
+          background-color 0.18s ease,
+          color 0.18s ease;
+      }
+
+      /* 統一深淺主題切換器 */
+      .fm-theme-switch {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 10px;
+        background: var(--fm-bg-subtle);
+        border: 1px solid var(--fm-border);
+      }
+      .fm-theme-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 6px 10px;
+        border-radius: 7px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--fm-text-muted);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+      .fm-theme-btn:hover {
+        color: var(--fm-text-primary);
+      }
+      .fm-theme-btn.active {
+        background: var(--fm-bg-surface);
+        color: var(--fm-accent-text);
+        border-color: var(--fm-border);
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      }
+
+      /* 深色主題樣式對應（不異動原本 DOM 與邏輯） */
+      html[data-theme="dark"] body,
+      html[data-theme="dark"] .bg-slate-50 {
+        background-color: var(--fm-bg-page) !important;
+        color: var(--fm-text-body) !important;
+      }
+      html[data-theme="dark"] [class*="bg-slate-50/"] {
+        background-color: var(--fm-bg-muted) !important;
+      }
+      html[data-theme="dark"] .bg-white {
+        background-color: var(--fm-bg-surface) !important;
+      }
+      html[data-theme="dark"] .bg-slate-100,
+      html[data-theme="dark"] [class*="bg-slate-100/"] {
+        background-color: var(--fm-bg-muted) !important;
+      }
+      html[data-theme="dark"] .bg-slate-200 {
+        background-color: #334155 !important;
+      }
+      html[data-theme="dark"] .bg-slate-900 {
+        background-color: #020617 !important;
+        border: 1px solid var(--fm-border);
+      }
+      html[data-theme="dark"] .border-slate-100 {
+        border-color: var(--fm-border-subtle) !important;
+      }
+      html[data-theme="dark"] .border-slate-200,
+      html[data-theme="dark"] [class*="border-slate-200/"] {
+        border-color: var(--fm-border) !important;
+      }
+      html[data-theme="dark"] .border-slate-300 {
+        border-color: var(--fm-border-input) !important;
+      }
+      html[data-theme="dark"] .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
+        border-color: var(--fm-border-subtle) !important;
+      }
+      html[data-theme="dark"] .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+        border-color: var(--fm-border) !important;
+      }
+      html[data-theme="dark"] .text-slate-900 {
+        color: var(--fm-text-primary) !important;
+      }
+      html[data-theme="dark"] .text-slate-800 {
+        color: var(--fm-text-body) !important;
+      }
+      html[data-theme="dark"] .text-slate-700 {
+        color: var(--fm-text-secondary) !important;
+      }
+      html[data-theme="dark"] .text-slate-600 {
+        color: #cbd5e1 !important;
+      }
+      html[data-theme="dark"] .text-slate-500,
+      html[data-theme="dark"] .text-slate-400 {
+        color: var(--fm-text-muted) !important;
+      }
+      html[data-theme="dark"] .bg-blue-50,
+      html[data-theme="dark"] [class*="bg-blue-50/"] {
+        background-color: var(--fm-accent-soft) !important;
+      }
+      html[data-theme="dark"] .text-blue-700,
+      html[data-theme="dark"] .text-blue-600 {
+        color: var(--fm-accent-text) !important;
+      }
+      html[data-theme="dark"] .border-blue-200 {
+        border-color: var(--fm-accent-border) !important;
+      }
+      html[data-theme="dark"] .bg-emerald-50 {
+        background-color: rgba(16, 185, 129, 0.16) !important;
+      }
+      html[data-theme="dark"] .text-emerald-700 {
+        color: #6ee7b7 !important;
+      }
+      html[data-theme="dark"] .border-emerald-200 {
+        border-color: rgba(16, 185, 129, 0.35) !important;
+      }
+      html[data-theme="dark"] .bg-rose-50 {
+        background-color: rgba(244, 63, 94, 0.16) !important;
+      }
+      html[data-theme="dark"] .text-rose-700,
+      html[data-theme="dark"] .text-rose-600 {
+        color: #fda4af !important;
+      }
+      html[data-theme="dark"] .border-rose-200 {
+        border-color: rgba(244, 63, 94, 0.35) !important;
+      }
+      html[data-theme="dark"] .bg-amber-50 {
+        background-color: rgba(245, 158, 11, 0.16) !important;
+      }
+      html[data-theme="dark"] .text-amber-800,
+      html[data-theme="dark"] .text-amber-700 {
+        color: #fcd34d !important;
+      }
+      html[data-theme="dark"] .border-amber-200 {
+        border-color: rgba(245, 158, 11, 0.35) !important;
+      }
+      html[data-theme="dark"] .bg-indigo-50 {
+        background-color: rgba(99, 102, 241, 0.2) !important;
+      }
+      html[data-theme="dark"] .text-indigo-700 {
+        color: #a5b4fc !important;
+      }
+      html[data-theme="dark"] [class*="border-indigo-200"] {
+        border-color: rgba(99, 102, 241, 0.38) !important;
+      }
+      html[data-theme="dark"] input[type="text"],
+      html[data-theme="dark"] input[type="number"],
+      html[data-theme="dark"] select,
+      html[data-theme="dark"] textarea {
+        background-color: var(--fm-bg-subtle) !important;
+        color: var(--fm-text-body) !important;
+        border-color: var(--fm-border-input) !important;
+      }
+      html[data-theme="dark"] input::placeholder,
+      html[data-theme="dark"] textarea::placeholder {
+        color: #64748b !important;
+      }
+      html[data-theme="dark"] input[type="file"]::file-selector-button {
+        background-color: #334155 !important;
+        color: #e2e8f0 !important;
+      }
+      html[data-theme="dark"] input[type="file"]::file-selector-button:hover {
+        background-color: #475569 !important;
+      }
+      html[data-theme="dark"] .hover\:bg-slate-50:hover,
+      html[data-theme="dark"] .hover\:bg-slate-100:hover,
+      html[data-theme="dark"] [class*="hover:bg-slate-100/"]:hover {
+        background-color: #273549 !important;
+      }
+      html[data-theme="dark"] .hover\:bg-slate-200:hover {
+        background-color: #334155 !important;
+      }
+      html[data-theme="dark"] .hover\:bg-amber-100:hover {
+        background-color: rgba(245, 158, 11, 0.26) !important;
+      }
+      html[data-theme="dark"] .hover\:text-slate-900:hover {
+        color: #f8fafc !important;
+      }
+      html[data-theme="dark"] .hover\:text-blue-600:hover {
+        color: #93c5fd !important;
+      }
+      html[data-theme="dark"] .shadow-sm {
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35) !important;
       }
     </style>
   </head>
@@ -20,10 +253,10 @@
     <div class="min-h-screen flex flex-col lg:flex-row">
       <!-- 左側固定導覽側欄（含未來跨工具互連擴充區） -->
       <aside
-        class="w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 lg:fixed lg:inset-y-0 lg:left-0 flex flex-col justify-between z-20"
+        class="w-full lg:w-64 lg:h-screen bg-white border-b lg:border-b-0 lg:border-r border-slate-200 lg:fixed lg:inset-y-0 lg:left-0 flex flex-col justify-between overflow-x-hidden lg:overflow-hidden z-20"
       >
-        <div class="p-6">
-          <div class="flex items-center gap-2.5 pb-5 border-b border-slate-100">
+        <div class="p-5 flex-1 min-h-0 overflow-y-auto">
+          <div class="flex items-center gap-2.5 pb-4 border-b border-slate-100">
             <div
               class="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white"
             >
@@ -46,7 +279,62 @@
             >
           </div>
 
-          <div class="mt-6">
+          <div class="mt-4">
+            <div
+              class="fm-theme-switch"
+              role="group"
+              aria-label="切換淺色或深色主題"
+            >
+              <button
+                type="button"
+                id="themeBtnLight"
+                class="fm-theme-btn"
+                onclick="setFlowmateTheme('light')"
+              >
+                <svg
+                  class="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2" />
+                  <path d="M12 20v2" />
+                  <path d="m4.93 4.93 1.41 1.41" />
+                  <path d="m17.66 17.66 1.41 1.41" />
+                  <path d="M2 12h2" />
+                  <path d="M20 12h2" />
+                  <path d="m6.34 17.66-1.41 1.41" />
+                  <path d="m19.07 4.93-1.41 1.41" />
+                </svg>
+                <span>淺色</span>
+              </button>
+              <button
+                type="button"
+                id="themeBtnDark"
+                class="fm-theme-btn"
+                onclick="setFlowmateTheme('dark')"
+              >
+                <svg
+                  class="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                </svg>
+                <span>深色</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-5">
             <p
               class="px-3 text-xs font-semibold uppercase tracking-wider text-slate-400"
             >
@@ -87,7 +375,7 @@
             </nav>
           </div>
 
-          <div class="mt-8 pt-6 border-t border-slate-100">
+          <div class="mt-6 pt-5 border-t border-slate-100">
             <p
               class="px-3 text-xs font-semibold uppercase tracking-wider text-slate-400"
             >
@@ -120,7 +408,7 @@
         </div>
 
         <div
-          class="p-5 border-t border-slate-100 text-xs text-slate-400 leading-relaxed"
+          class="shrink-0 px-5 py-4 border-t border-slate-100 text-xs text-slate-400 leading-relaxed break-words"
         >
           獨立部署的小工具可運行於不同埠號，於側欄互連開啟即可協作。
         </div>
@@ -764,24 +1052,59 @@
             class="bg-white rounded-xl border border-slate-200/90 shadow-sm p-7 sm:p-8 scroll-mt-8"
           >
             <div
-              class="flex items-center gap-2.5 pb-4 mb-6 border-b border-slate-100"
+              class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 mb-5 border-b border-slate-100"
             >
-              <svg
-                class="w-5 h-5 text-blue-600"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" x2="12" y1="15" y2="3" />
-              </svg>
-              <h2 class="text-lg font-semibold text-slate-900">
-                五、產出文件下載區（依專案與日期分類，各專案顯示最近 3 場會議）
-              </h2>
+              <div class="flex items-center gap-2.5">
+                <svg
+                  class="w-5 h-5 text-blue-600 shrink-0"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" x2="12" y1="15" y2="3" />
+                </svg>
+                <h2 class="text-lg font-semibold text-slate-900">
+                  五、產出文件下載區
+                </h2>
+              </div>
+
+              <!-- 靠右搜尋列：場次／檔名關鍵字 ＋ 會議日期選擇器 -->
+              <div class="flex flex-wrap items-center justify-end gap-2 sm:ml-auto">
+                <input
+                  type="text"
+                  id="output_keyword_search"
+                  placeholder="搜尋場次或檔名..."
+                  oninput="onOutputFilterChange(true)"
+                  class="w-48 sm:w-56 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="date"
+                  id="output_date_picker"
+                  title="選擇會議日期"
+                  onchange="onOutputFilterChange(false)"
+                  class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-500 focus:outline-none cursor-pointer"
+                />
+                <button
+                  type="button"
+                  id="btn_clear_output_filter"
+                  onclick="clearOutputFilters()"
+                  style="display: none"
+                  class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium transition cursor-pointer"
+                >
+                  清除
+                </button>
+              </div>
+            </div>
+            <div
+              id="output_search_hint"
+              class="mb-3 text-xs text-slate-500"
+            >
+              預設各專案顯示最近 3 個會議日期；可選擇日期或搜尋場次／檔名查詢全部歷史紀錄。
             </div>
             <div id="outputs_area" class="space-y-3 text-sm text-slate-600">
               載入中...
@@ -1392,13 +1715,190 @@
         }
       }
 
-      async function refreshOutputs() {
-        const res = await fetch("/api/outputs");
-        const grouped = await res.json();
+      let _lastOutputsRenderSig = "";
+      let _outputSearchTimer = null;
+      let _outputsRequestSeq = 0;
+
+      function getActiveOutputFilters() {
+        const picker = document.getElementById("output_date_picker");
+        const kwInput = document.getElementById("output_keyword_search");
+        const dateQuery =
+          picker && picker.value ? picker.value.replace(/-/g, "") : "";
+        const keyword = kwInput ? kwInput.value.trim() : "";
+        return { dateQuery, keyword };
+      }
+
+      function onOutputFilterChange(debounce = false) {
+        const { dateQuery, keyword } = getActiveOutputFilters();
+        updateOutputSearchUI(dateQuery, keyword);
+        if (_outputSearchTimer) clearTimeout(_outputSearchTimer);
+        if (debounce) {
+          _outputSearchTimer = setTimeout(() => refreshOutputs(true), 200);
+        } else {
+          refreshOutputs(true);
+        }
+      }
+
+      function clearOutputFilters() {
+        const picker = document.getElementById("output_date_picker");
+        const kwInput = document.getElementById("output_keyword_search");
+        if (picker) picker.value = "";
+        if (kwInput) kwInput.value = "";
+        updateOutputSearchUI("", "");
+        refreshOutputs(true);
+      }
+
+      function updateOutputSearchUI(dateQuery, keyword) {
+        const clearBtn = document.getElementById("btn_clear_output_filter");
+        const hint = document.getElementById("output_search_hint");
+        const hasFilter = Boolean(dateQuery || keyword);
+        if (clearBtn) clearBtn.style.display = hasFilter ? "inline-flex" : "none";
+        if (hint) {
+          if (hasFilter) {
+            const parts = [];
+            if (dateQuery) parts.push(`日期「${dateQuery}」`);
+            if (keyword) parts.push(`場次／檔名「${keyword}」`);
+            hint.textContent = `目前僅顯示符合 ${parts.join(" 且 ")} 的文件。`;
+          } else {
+            hint.textContent =
+              "預設各專案顯示最近 3 個會議日期；可選擇日期或搜尋場次／檔名查詢全部歷史紀錄。";
+          }
+        }
+      }
+
+      function _normalizeOutputFileMeta(f) {
+        if (f && f.doc_type) return f;
+        const name = (f && f.name) || "";
+        const mSa = name.match(/_SA_V(\d+)(?:\.(\d+))?(?:_v(\d+))?\.docx$/i);
+        if (mSa) {
+          const major = Number(mSa[1] || 0);
+          const minor = Number(mSa[2] || 0);
+          const sub = Number(mSa[3] || 1);
+          return {
+            ...f,
+            doc_type: "sa",
+            version_num: major * 10000 + minor * 100 + sub,
+            version_label: `V${major}.${minor}${mSa[3] ? `_v${sub}` : ""}`,
+          };
+        }
+        if (name.toUpperCase().includes("_SA_") || name.toUpperCase().endsWith("_SA.DOCX")) {
+          return { ...f, doc_type: "sa", version_num: 0, version_label: "SA" };
+        }
+        const mVer = name.match(/_v(\d+)\.docx$/i);
+        if (mVer) {
+          const v = Number(mVer[1] || 0);
+          return { ...f, doc_type: "meeting", version_num: v, version_label: `v${v}` };
+        }
+        return { ...f, doc_type: "meeting", version_num: 0, version_label: "" };
+      }
+
+      function _filterOutputsClientSide(rawGrouped, dateQuery, keyword) {
+        const kwLow = (keyword || "").trim().toLowerCase();
+        const filtered = {};
+        Object.entries(rawGrouped || {}).forEach(([proj, datesObj]) => {
+          const matchedDates = {};
+          Object.entries(datesObj || {}).forEach(([dKey, files]) => {
+            if (dateQuery) {
+              if (dateQuery.length === 8 && dKey !== dateQuery) return;
+              if (dateQuery.length !== 8 && !dKey.includes(dateQuery)) return;
+            }
+            const matchedFiles = (files || [])
+              .map(_normalizeOutputFileMeta)
+              .filter((f) => {
+                if (!kwLow) return true;
+                const hay = `${f.session || ""} ${f.name || ""}`.toLowerCase();
+                return hay.includes(kwLow);
+              });
+            if (matchedFiles.length > 0) {
+              matchedDates[dKey] = matchedFiles;
+            }
+          });
+          if (Object.keys(matchedDates).length > 0) {
+            filtered[proj] = matchedDates;
+          }
+        });
+        return filtered;
+      }
+
+      function _sortMeetingVersionsDesc(a, b) {
+        const va = Number(a.version_num || 0);
+        const vb = Number(b.version_num || 0);
+        if (vb !== va) return vb - va;
+        return Number(b.mtime_ts || 0) - Number(a.mtime_ts || 0);
+      }
+
+      function _sortSaFilesDesc(a, b) {
+        const ta = Number(a.mtime_ts || 0);
+        const tb = Number(b.mtime_ts || 0);
+        if (tb !== ta) return tb - ta;
+        return Number(b.version_num || 0) - Number(a.version_num || 0);
+      }
+
+      function _renderOutputFileRow(f, isLatest = false, showSessionBadge = false) {
+        const latestBadge = isLatest
+          ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">最新版</span>`
+          : "";
+        const verBadge = f.version_label
+          ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-xs font-mono">${escapeHtml(f.version_label)}</span>`
+          : "";
+        const sessionBadge =
+          showSessionBadge && f.session
+            ? `<span class="inline-flex items-center px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-xs font-medium">${escapeHtml(f.session)}</span>`
+            : "";
+        const rowHighlight = isLatest ? "bg-blue-50/40" : "";
+        return `<div class="flex items-center justify-between py-2.5 px-3 border-b border-dashed border-slate-200 last:border-b-0 ${rowHighlight}">
+          <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+            ${latestBadge}
+            ${verBadge}
+            ${sessionBadge}
+            <span class="${isLatest ? "font-semibold text-slate-900" : "font-medium text-slate-700"} break-all">${escapeHtml(f.name)}</span>
+            <span class="text-xs text-slate-400">(${escapeHtml(f.mtime)})</span>
+          </div>
+          <a href="/download?path=${escapeHtml(encodeURIComponent(f.rel_path))}" class="shrink-0 ml-3 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition">下載 Word</a>
+        </div>`;
+      }
+
+      async function refreshOutputs(forceRender = false) {
+        const reqSeq = ++_outputsRequestSeq;
+        const { dateQuery, keyword } = getActiveOutputFilters();
+        const hasFilter = Boolean(dateQuery || keyword);
+        const params = new URLSearchParams();
+        if (dateQuery) params.set("date_query", dateQuery);
+        if (keyword) params.set("keyword", keyword);
+        const qs = params.toString();
+        const url = qs ? `/api/outputs?${qs}` : "/api/outputs";
+        const res = await fetch(url);
+        const rawGrouped = await res.json();
+
+        // 若已有更新的查詢請求發出，捨棄過期回應避免舊輪詢蓋掉篩選結果
+        if (reqSeq !== _outputsRequestSeq) {
+          return;
+        }
+
+        // 前端同步做嚴格篩選防呆（確保只顯示完全符合日期與場次／檔名條件的項目）
+        const grouped = _filterOutputsClientSide(rawGrouped, dateQuery, keyword);
         const area = document.getElementById("outputs_area");
 
-        // [20261217] 修正原因：JS Object.keys() 會把 YYYYMMDD 純數字鍵自動改排為升冪（舊日期在上），
-        // 因此在前端明確依最新檔案時間 (mtime_ts) 與日期降冪排序，確保最新專案、最新日期與最新文件永遠置頂
+        // [20261217] 修正原因：若資料與搜尋條件皆無變動則略過重繪，避免每 5 秒輪詢把使用者展開中的區塊收合
+        const renderSig = `${dateQuery}|${keyword}|${JSON.stringify(grouped)}`;
+        if (!forceRender && renderSig === _lastOutputsRenderSig) {
+          return;
+        }
+
+        // 背景輪詢時保留使用者已手動展開／收合的 <details> 狀態；主動切換搜尋條件時自動展開符合結果
+        const savedOpenState = {};
+        if (!forceRender) {
+          area.querySelectorAll("details[data-output-key]").forEach((el) => {
+            savedOpenState[el.getAttribute("data-output-key")] = el.open;
+          });
+        }
+        _lastOutputsRenderSig = renderSig;
+
+        const isOpenByKey = (key, defaultOpen) =>
+          Object.prototype.hasOwnProperty.call(savedOpenState, key)
+            ? savedOpenState[key]
+            : defaultOpen;
+
         const getLatestTs = (datesObj) => {
           let maxTs = 0;
           Object.values(datesObj || {}).forEach((files) => {
@@ -1414,42 +1914,136 @@
           (a, b) => getLatestTs(grouped[b]) - getLatestTs(grouped[a]),
         );
         if (projKeys.length === 0) {
-          area.innerHTML = '<div class="text-slate-400">尚無產出文件</div>';
+          area.innerHTML = hasFilter
+            ? '<div class="text-slate-400 py-4 text-center">找不到符合篩選條件的產出文件</div>'
+            : '<div class="text-slate-400">尚無產出文件</div>';
           return;
         }
-        // [20261216] 修正原因：產出清單的專案、日期、檔名與時間改經 escapeHtml 跳脫，防範惡意檔名造成 XSS
+
         area.innerHTML = projKeys
           .map((proj, pIdx) => {
             const datesObj = grouped[proj];
             const dateKeys = Object.keys(datesObj).sort((a, b) =>
               b.localeCompare(a),
             );
+            const projKey = `proj:${proj}`;
+            const projOpen = isOpenByKey(projKey, pIdx === 0 || hasFilter);
+
             const datesHtml = dateKeys
               .map((dKey, dIdx) => {
-                const files = [...datesObj[dKey]].sort(
-                  (a, b) => Number(b.mtime_ts || 0) - Number(a.mtime_ts || 0),
+                const allFiles = datesObj[dKey] || [];
+                const meetingFiles = allFiles.filter(
+                  (f) => (f.doc_type || "meeting") !== "sa",
                 );
-                const filesHtml = files
-                  .map(
-                    (f) =>
-                      `<div class="flex items-center justify-between py-2.5 px-3 border-b border-dashed border-slate-200 last:border-b-0">
-          <div class="flex flex-wrap items-center gap-1.5">
-            ${f.session ? `<span class="inline-flex items-center px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-xs font-medium">${escapeHtml(f.session)}</span>` : ""}
-            <span class="font-medium text-slate-800">${escapeHtml(f.name)}</span>
-            <span class="text-xs text-slate-400">(${escapeHtml(f.mtime)})</span>
-          </div>
-          <a href="/download?path=${escapeHtml(encodeURIComponent(f.rel_path))}" class="shrink-0 ml-3 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition">下載 Word</a>
-        </div>`,
-                  )
-                  .join("");
-                return `<details ${dIdx === 0 ? "open" : ""} class="my-2.5 ml-3 border-l-2 border-blue-500 pl-4">
-        <summary class="py-1.5 font-semibold text-slate-700 cursor-pointer hover:text-blue-600">會議日期：${escapeHtml(dKey)}（${files.length} 份文件）</summary>
-        <div class="mt-1">${filesHtml}</div>
+                const saFiles = allFiles
+                  .filter((f) => f.doc_type === "sa")
+                  .sort(_sortSaFilesDesc);
+
+                const blocksHtml = [];
+
+                // 1. 會議紀錄區塊（搜尋時若無符合項目則不顯示空白區塊）
+                if (meetingFiles.length > 0 || !hasFilter) {
+                  let meetingBlockHtml =
+                    '<div class="px-3 py-2 text-xs text-slate-400">本日尚無會議紀錄</div>';
+                  if (meetingFiles.length > 0) {
+                    const bySession = {};
+                    meetingFiles.forEach((f) => {
+                      const sKey = f.session || "__DEFAULT__";
+                      if (!bySession[sKey]) bySession[sKey] = [];
+                      bySession[sKey].push(f);
+                    });
+
+                    const sessionEntries = Object.entries(bySession)
+                      .map(([sKey, list]) => {
+                        const sortedList = [...list].sort(_sortMeetingVersionsDesc);
+                        const latestTs = Math.max(
+                          ...sortedList.map((x) => Number(x.mtime_ts || 0)),
+                        );
+                        return { sKey, files: sortedList, latestTs };
+                      })
+                      .sort((a, b) => b.latestTs - a.latestTs);
+
+                    meetingBlockHtml = sessionEntries
+                      .map(({ sKey, files }, sIdx) => {
+                        const sessionTitle =
+                          sKey === "__DEFAULT__" ? "一般場次（未指定場次）" : `場次：${sKey}`;
+                        const sessKeyAttr = `session:${proj}:${dKey}:${sKey}`;
+                        const sessOpen = isOpenByKey(
+                          sessKeyAttr,
+                          sIdx === 0 || hasFilter,
+                        );
+                        const rowsHtml = files
+                          .map((f, idx) => _renderOutputFileRow(f, idx === 0, false))
+                          .join("");
+                        return `<details data-output-key="${escapeHtml(sessKeyAttr)}" ${sessOpen ? "open" : ""} class="group rounded-lg border border-slate-200 overflow-hidden mb-2.5 last:mb-0">
+                          <summary class="flex items-center justify-between px-3 py-2 bg-slate-50 hover:bg-slate-100/80 border-b border-slate-200 text-xs cursor-pointer select-none list-none">
+                            <span class="inline-flex items-center gap-1.5 font-semibold text-indigo-700">
+                              <svg class="w-3.5 h-3.5 text-slate-400 transition-transform group-open:rotate-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6" /></svg>
+                              <span>${escapeHtml(sessionTitle)}</span>
+                            </span>
+                            <span class="text-slate-500">共 ${files.length} 版（最新版置頂）</span>
+                          </summary>
+                          <div class="bg-white">${rowsHtml}</div>
+                        </details>`;
+                      })
+                      .join("");
+                  }
+                  blocksHtml.push(`<div>
+            <div class="flex items-center gap-2 mb-2">
+              <span class="inline-flex items-center px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold">會議紀錄</span>
+              <span class="text-xs text-slate-400">依場次分類・最新版在最上方</span>
+            </div>
+            ${meetingBlockHtml}
+          </div>`);
+                }
+
+                // 2. SA 規格書區塊（搜尋時若無符合項目則不顯示空白區塊）
+                if (saFiles.length > 0 || !hasFilter) {
+                  let saBlockHtml =
+                    '<div class="px-3 py-2 text-xs text-slate-400">本日尚無 SA 規格書</div>';
+                  if (saFiles.length > 0) {
+                    const saRowsHtml = saFiles
+                      .map((f, idx) => _renderOutputFileRow(f, idx === 0, true))
+                      .join("");
+                    saBlockHtml = `<div class="rounded-lg border border-slate-200 overflow-hidden bg-white">${saRowsHtml}</div>`;
+                  }
+                  blocksHtml.push(`<div>
+            <div class="flex items-center gap-2 mb-2">
+              <span class="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold">SA 規格書</span>
+              <span class="text-xs text-slate-400">共 ${saFiles.length} 份</span>
+            </div>
+            ${saBlockHtml}
+          </div>`);
+                }
+
+                const dateKeyAttr = `date:${proj}:${dKey}`;
+                const dateOpen = isOpenByKey(
+                  dateKeyAttr,
+                  dIdx === 0 || hasFilter,
+                );
+                const summaryParts = [];
+                if (meetingFiles.length > 0 || !hasFilter) {
+                  summaryParts.push(`會議紀錄 ${meetingFiles.length} 份`);
+                }
+                if (saFiles.length > 0 || !hasFilter) {
+                  summaryParts.push(`SA ${saFiles.length} 份`);
+                }
+                const summaryBadges = `<span class="ml-2 text-xs font-normal text-slate-500">${summaryParts.join(" ｜ ")}</span>`;
+
+                return `<details data-output-key="${escapeHtml(dateKeyAttr)}" ${dateOpen ? "open" : ""} class="my-2.5 ml-2 border-l-2 border-blue-500 pl-4">
+        <summary class="py-1.5 font-semibold text-slate-700 cursor-pointer hover:text-blue-600">會議日期：${escapeHtml(dKey)}${summaryBadges}</summary>
+        <div class="mt-2 space-y-4">
+          ${blocksHtml.join("")}
+        </div>
       </details>`;
               })
               .join("");
-            return `<details ${pIdx === 0 ? "open" : ""} class="border border-slate-200 rounded-lg bg-slate-50/50 overflow-hidden">
-      <summary class="px-4 py-3 font-semibold text-slate-800 bg-slate-100/80 cursor-pointer hover:bg-slate-100">專案：${escapeHtml(proj)}（最近 ${dateKeys.length} 場會議）</summary>
+
+            const projCountText = hasFilter
+              ? `符合 ${dateKeys.length} 個會議日期`
+              : `最近 ${dateKeys.length} 個會議日期`;
+            return `<details data-output-key="${escapeHtml(projKey)}" ${projOpen ? "open" : ""} class="border border-slate-200 rounded-lg bg-slate-50/50 overflow-hidden">
+      <summary class="px-4 py-3 font-semibold text-slate-800 bg-slate-100/80 cursor-pointer hover:bg-slate-100">專案：${escapeHtml(proj)}（${projCountText}）</summary>
       <div class="p-3 bg-white">${datesHtml}</div>
     </details>`;
           })
@@ -1624,6 +2218,30 @@
           alert("儲存設定失敗：" + (data.detail || "未知錯誤"));
         }
       }
+
+      // ================= 主題切換（淺色預設／深色，與其他 Flowmate 工具共用設定） =================
+      function applyFlowmateThemeUI(theme) {
+        const isDark = theme === "dark";
+        const btnLight = document.getElementById("themeBtnLight");
+        const btnDark = document.getElementById("themeBtnDark");
+        if (btnLight) btnLight.classList.toggle("active", !isDark);
+        if (btnDark) btnDark.classList.toggle("active", isDark);
+      }
+
+      function setFlowmateTheme(theme) {
+        const next = theme === "dark" ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", next);
+        try {
+          localStorage.setItem("flowmate_theme", next);
+        } catch (e) {}
+        applyFlowmateThemeUI(next);
+      }
+
+      (function initFlowmateTheme() {
+        const current =
+          document.documentElement.getAttribute("data-theme") || "light";
+        applyFlowmateThemeUI(current);
+      })();
 
       initPageMeta();
       setInterval(() => {
